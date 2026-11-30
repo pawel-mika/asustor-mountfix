@@ -2,7 +2,7 @@
   "general": {
     "package": "MountFix",
     "name": "MountFix",
-    "version": "0.1.1",
+    "version": "0.1.2",
     "depends": [
       "entware"
     ],
@@ -10,7 +10,7 @@
     "developer": "Pablo",
     "maintainer": "Pablo",
     "email": "ketonal80@gmail.com",
-    "website": "https://mikedev.eu",
+    "website": "https://mikadev.eu",
     "architecture": "x86-64",
     "firmware": "5.0"
   },
