@@ -135,3 +135,30 @@ Neither `/proc/<pid>/io` nor `iotop` tells you **which volume** a process touche
   - **Tab 1 — Summary (Top Culprits):** Aggregated per process (`Process / AppCentral`, `HDD Hits`, `Read/Write KB`, `D-state`, `Last Seen`, `Target Volume`, and a *"Still on HDD — can relocate"* badge for unmounted AppCentral packages).
   - **Tab 2 — Timeline:** Chronological list of actual HDD activity events (`HH:MM:SS | dev (+R/+W) | active processes`).
   - Badge indicating which collector ran (`iotop-static` vs `/proc/io`).
+
+---
+
+## 4. ARM / ARM64 ASUSTOR Platform Support
+
+> **Status:** **Proposed (backlog — pending user demand / feedback).**
+
+### 4.1 Goal
+Allow installing MountFix on ARM-based ASUSTOR NAS models (especially 64-bit `arm64` devices running ADM 5.x, such as the 2- and 4-bay Drivestor / AS11 / AS33 series) where users either mix SATA SSD + HDD volumes or want the read-only **HDD Monitor** tab to diagnose drive wakeups.
+
+### 4.2 Why Most of MountFix Already Works
+- All core backend scripts, CGIs, and the ExtJS 4 UI are architecture-independent POSIX `sh`, `awk`, and JavaScript.
+- **HDD Monitor (`webman/scripts/diskwatch.sh`) already has an automatic fallback:** `detect_io_collector()` probes `bin/iotop-static` by executing it and, when the binary is missing or incompatible with the host CPU, transparently falls back to the built-in zero-binary `proc-io` (`/proc/[0-9]*/io`) collector.
+
+### 4.3 Packaging Options
+1. **Single architecture-independent package (`"architecture": "any"` in `CONTROL/config.json`):**
+   - Simplest change: one `MountFix_<ver>_any.apk` installs on `x86-64`, `arm64`, and older ARM models.
+   - Uses bundled `bin/iotop-static` on `x86-64` and falls back to `proc-io` on ARM (optionally, a cross-compiled `aarch64` `iotop-static` binary could also be bundled and selected via `uname -m`).
+   - **Must verify first:** confirm on a live `x86-64` ADM 5.x NAS that AppCentral allows upgrading an existing `x86-64` installation with an `any` package without errors.
+2. **Per-architecture APKs in CI (`x86-64` + `arm64`):**
+   - Extend `build.sh` and `.github/workflows/release.yml` to build and attach two `.apk` artifacts per GitHub Release: `MountFix_<ver>_x86-64.apk` (with `x86-64` `iotop-static`) and `MountFix_<ver>_arm64.apk` (either without `iotop-static` or with a cross-compiled `arm64` binary).
+   - Preserves the exact `x86-64` architecture metadata for existing installations.
+
+### 4.4 Caveats & Verification Needed
+- **Entware dependency (`depends: ["entware"]`):** Verify `jq`, `rsync`, and `bash` availability and paths on ARM64 Entware.
+- **Kernel I/O accounting:** Confirm `CONFIG_TASK_IO_ACCOUNTING` (`/proc/<pid>/io`) is enabled on Realtek/ARM64 ADM 5.x kernels (without it, HDD Monitor still tracks `/proc/diskstats` activity but cannot attribute KB/s per PID via `proc-io`).
+- **Labeling:** Without physical ARM hardware for testing, mark ARM64 support as experimental / community-tested in `README.md` until verified by users.
