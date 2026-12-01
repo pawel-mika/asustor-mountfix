@@ -21,10 +21,12 @@ Field-verified constraints and patterns for developing MountFix UI panels (`webm
 ## 2. Dialogs (`AS.ARC.subWindow` vs. `AS.ARC.msgWindow`)
 
 - **`AS.ARC.msgWindow`:** Use only for short, fixed-height confirmations or warnings (it fixes its inner panel to `height - 96` without scrolling). Pass content via `asItems: [{ xtype: 'displayfield', value: html }]` and buttons via `fbar`.
-- **`AS.ARC.subWindow`:** Use for scrollable or richer modals (*MountFix Quick Guide*, *Delete Target Copy*).
-  - Always set `layout: 'fit'` on `AS.ARC.subWindow` with **one** single inner `xtype: 'panel'` (`border: false`, `autoScroll: true`, `bodyPadding: '12 16'`).
-  - **Do not** set `layout: 'vbox'` directly on `AS.ARC.subWindow` with multiple child items — ADM's subWindow body sizing pushes secondary children down into/behind the `fbar` button row.
-  - Never attach `listeners` directly in the `AS.ARC.subWindow` config object if you only need DOM wiring; attach `afterrender` on the inner `panel` instead.
+- **`AS.ARC.subWindow`:** Use for scrollable or richer modals (*MountFix Quick Guide*, *Delete Target Copy*, *Timeline Event Details*). Verified against ADM 5.1.5 `launcherBuild.js` / `adm3.css`:
+  - Put **one** `xtype: 'asPanelTop10'` (`border: false`, `html: ...`) as the only item. **Do not** use `layout: 'fit'` + `xtype: 'panel'` + `autoScroll`: `adm3.css` forces the window body to `height: calc(100% - 40px) !important`, so a fit panel overlaps the 60px footer and its last rows are clipped. `asPanelTop10` carries `as-content`, which ADM sizes to `calc(100% - 60px)` with `overflow-y: auto` (and `modalWindow` attaches PerfectScrollbar to `.x-panel-body`).
+  - **`resizable: true` in the config is ignored:** `AS.ARC.modalWindow`'s constructor calls `callParent()` without arguments and re-applies `{resizable: false, modal: false}`. Create the window through `createSubWindow(cfg)` (`mf_actions.js`), which sets `win.resizable = true` before the first `show()`.
+  - **Footer buttons:** never set `width` on `fbar` buttons. `adm3.css` forces `min-width: 90px !important`, so an explicit `width: 80` leaves the label off-center.
+  - Do **not** set `layout: 'vbox'` directly on `AS.ARC.subWindow` with multiple child items.
+  - Never attach `listeners` directly in the `AS.ARC.subWindow` config (it replaces `modalWindow`'s PerfectScrollbar listener); attach `afterrender` on the inner panel instead.
 
 ---
 

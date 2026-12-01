@@ -980,6 +980,13 @@ Ext.define('AS.ARC.apps.MountFix.Actions', {
         return html;
     },
 
+    // AS.ARC.modalWindow's constructor re-applies resizable:false after our config, so set it before first render.
+    createSubWindow: function (cfg) {
+        var win = Ext.create('AS.ARC.subWindow', cfg);
+        win.resizable = true;
+        return win;
+    },
+
     showDeleteTargetDialog: function (target, app, preview) {
         var page = this;
         var hasDiff = !!(preview && (preview.hasDifferences || preview.hasHddOnly));
@@ -1042,23 +1049,18 @@ Ext.define('AS.ARC.apps.MountFix.Actions', {
                 },
             });
 
-            dlg = Ext.create('AS.ARC.subWindow', {
+            dlg = page.createSubWindow({
                 parentWin: page.win,
                 title: 'Delete Target Copy: ' + app,
                 width: 640,
                 height: hasDiff ? 470 : 340,
                 minWidth: 520,
                 minHeight: 320,
-                resizable: true,
-                layout: 'fit',
                 modal: true,
                 items: [
                     {
-                        xtype: 'panel',
+                        xtype: 'asPanelTop10',
                         border: false,
-                        autoScroll: true,
-                        bodyStyle: 'overflow-y: auto !important; overflow-x: hidden !important;',
-                        bodyPadding: '12 16',
                         html: summaryHtml,
                         listeners: {
                             afterrender: function (panel) {
@@ -1196,23 +1198,18 @@ Ext.define('AS.ARC.apps.MountFix.Actions', {
             '</div>';
 
         if (Ext.ClassManager && Ext.ClassManager.isCreated('AS.ARC.subWindow')) {
-            var subDlg = Ext.create('AS.ARC.subWindow', {
+            var subDlg = page.createSubWindow({
                 parentWin: page.win,
                 title: 'MountFix Quick Guide',
                 width: 660,
                 height: 500,
                 minWidth: 520,
                 minHeight: 320,
-                resizable: true,
-                layout: 'fit',
                 modal: true,
                 items: [
                     {
-                        xtype: 'panel',
+                        xtype: 'asPanelTop10',
                         border: false,
-                        autoScroll: true,
-                        bodyStyle: 'overflow-y: auto !important; overflow-x: hidden !important;',
-                        bodyPadding: '12 16',
                         html: bodyHtml,
                     },
                 ],

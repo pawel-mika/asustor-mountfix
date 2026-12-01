@@ -396,7 +396,7 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
             '</div>' +
             '</div>';
 
-        var detailWin = Ext.create('AS.ARC.subWindow', {
+        var detailWin = this.createSubWindow({
             parentWin: this.win,
             title: 'Timeline Event Details (' + Ext.String.htmlEncode(time) + ')',
             width: 680,
@@ -404,23 +404,16 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
             minWidth: 480,
             minHeight: 320,
             modal: true,
-            resizable: true,
-            layout: 'fit',
             items: [
                 {
-                    xtype: 'panel',
+                    xtype: 'asPanelTop10',
                     border: false,
-                    autoScroll: true,
-                    bodyStyle: 'overflow-y: auto !important; overflow-x: hidden !important;',
-                    bodyPadding: '12 16',
                     html: html,
                 },
             ],
             fbar: [
                 {
-                    xtype: 'button',
                     text: 'Close',
-                    width: 80,
                     handler: function () {
                         detailWin.close();
                     },

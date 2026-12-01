@@ -473,12 +473,9 @@ assert.strictEqual(createdDialogs[0].cls, 'AS.ARC.subWindow');
 assert.strictEqual(createdDialogs[0].shown, true);
 assert.strictEqual(createdDialogs[0].cfg.title, 'MountFix Quick Guide');
 assert(createdDialogs[0].cfg.height >= 500, 'Help dialog must be tall enough to show all bullets and GitHub link');
-assert.strictEqual(createdDialogs[0].cfg.resizable, true, 'Help dialog must be resizable');
-assert.strictEqual(createdDialogs[0].cfg.items[0].autoScroll, true, 'Help dialog panel must be scrollable');
-assert(
-    /overflow-y:\s*auto\s*!important/.test(createdDialogs[0].cfg.items[0].bodyStyle || ''),
-    'Help dialog panel must force overflow-y: auto !important so ADM CSS cannot hide scrollbars',
-);
+assert.strictEqual(createdDialogs[0].resizable, true, 'Help dialog must be resizable (set after create, modalWindow ctor forces resizable:false)');
+assert.strictEqual(createdDialogs[0].cfg.items[0].xtype, 'asPanelTop10', 'Help dialog must use ADM asPanelTop10 (as-content: height calc(100% - 60px), overflow-y auto)');
+assert.strictEqual(createdDialogs[0].cfg.layout, undefined, 'Help dialog must not use layout: fit (ignores the 60px footer)');
 assert(createdDialogs[0].cfg.items[0].html.includes('https://github.com/pawel-mika/asustor-mountfix#readme'), 'Help dialog must include GitHub docs link');
 
 // 22. Actions are disabled while validate() is in flight and re-enabled on completion (success or failure)
@@ -701,12 +698,9 @@ p.showDeleteTargetDialog('/volume2', 'minidlna', {
     samples: [],
 });
 assert.strictEqual(createdDialogs.length, 1);
-assert.strictEqual(createdDialogs[0].cfg.layout, 'fit', 'subWindow must use layout: fit for ADM 5.1.5 compatibility');
-assert.strictEqual(createdDialogs[0].cfg.resizable, true, 'Delete target subWindow must be resizable');
-assert(
-    /overflow-y:\s*auto\s*!important/.test(createdDialogs[0].cfg.items[0].bodyStyle || ''),
-    'Delete target subWindow panel must force overflow-y: auto !important',
-);
+assert.strictEqual(createdDialogs[0].cfg.layout, undefined, 'subWindow must not use layout: fit (panel would overlap the 60px footer)');
+assert.strictEqual(createdDialogs[0].cfg.items[0].xtype, 'asPanelTop10', 'Delete target subWindow must use ADM asPanelTop10');
+assert.strictEqual(createdDialogs[0].resizable, true, 'Delete target subWindow must be resizable');
 assert.strictEqual(
     createdDialogs[0].cfg.fbar.map((b) => b.text).join('|'),
     'Delete target|Cancel',
@@ -964,12 +958,13 @@ assert.strictEqual(dwProto.escapeCsvField('say "hi"'), '"say ""hi"""');
 
 // Test: Timeline Event Details dialog is enlarged, resizable, and forces vertical scrolling
 const dwDialogs = [];
-const origDwCreate = dwSandbox.Ext.create;
-dwSandbox.Ext.create = (cls, cfg) => {
+const origSandboxCreate = sandbox.Ext.create;
+sandbox.Ext.create = (cls, cfg) => {
     const dlg = { cls, cfg, shown: false, show() { this.shown = true; }, close() {} };
     dwDialogs.push(dlg);
     return dlg;
 };
+dwPage.createSubWindow = actionsProto.createSubWindow;
 dwProto.showTimelineEventDetails.call(dwPage, {
     get: (k) =>
         ({
@@ -980,19 +975,17 @@ dwProto.showTimelineEventDetails.call(dwPage, {
             clients: 'DLNA(192.168.1.210), ADM-Web(192.168.1.110)',
         })[k],
 });
-dwSandbox.Ext.create = origDwCreate;
+sandbox.Ext.create = origSandboxCreate;
 assert.strictEqual(dwDialogs.length, 1, 'showTimelineEventDetails must open AS.ARC.subWindow');
 assert.strictEqual(dwDialogs[0].cls, 'AS.ARC.subWindow');
 assert.strictEqual(dwDialogs[0].shown, true);
 assert(dwDialogs[0].cfg.width >= 640, 'Timeline Event Details dialog must be wide enough');
 assert(dwDialogs[0].cfg.height >= 420, 'Timeline Event Details dialog must be tall enough');
-assert.strictEqual(dwDialogs[0].cfg.resizable, true, 'Timeline Event Details dialog must be resizable');
+assert.strictEqual(dwDialogs[0].resizable, true, 'Timeline Event Details dialog must be resizable (set after create)');
 assert(dwDialogs[0].cfg.minWidth >= 400 && dwDialogs[0].cfg.minHeight >= 300, 'Timeline Event Details dialog must set minWidth/minHeight');
-assert.strictEqual(dwDialogs[0].cfg.items[0].autoScroll, true, 'Timeline Event Details panel must set autoScroll');
-assert(
-    /overflow-y:\s*auto\s*!important/.test(dwDialogs[0].cfg.items[0].bodyStyle || ''),
-    'Timeline Event Details panel must force overflow-y: auto !important so ADM CSS cannot hide scrollbars',
-);
+assert.strictEqual(dwDialogs[0].cfg.items[0].xtype, 'asPanelTop10', 'Timeline Event Details must use ADM asPanelTop10 for native scroll + footer-safe height');
+assert.strictEqual(dwDialogs[0].cfg.layout, undefined, 'Timeline Event Details must not use layout: fit');
+assert.strictEqual(dwDialogs[0].cfg.fbar[0].width, undefined, 'Close button must not set width (conflicts with ADM min-width:90px !important and skews the label)');
 const detailHtml = dwDialogs[0].cfg.items[0].html;
 assert(detailHtml.includes('font-weight:700'), 'Timeline Event Details must use explicit font-weight:700 so adm3.css does not flatten labels');
 assert(detailHtml.includes('RAID Arrays:') && detailHtml.includes('Physical Disks:') && detailHtml.includes('Partitions:'), 'Timeline Event Details must group RAID Arrays, Physical Disks, and Partitions');
