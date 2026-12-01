@@ -353,11 +353,11 @@ Ext.define('AS.ARC.apps.MountFix.core', {
             ],
         });
 
-        // Compute balanced desktop window size (~80% viewport height, landscape proportions)
+        // Compute balanced desktop window size (~80% viewport width & height)
         var vh = (Ext.Element && Ext.Element.getViewportHeight ? Ext.Element.getViewportHeight() : window.innerHeight) || 720;
         var vw = (Ext.Element && Ext.Element.getViewportWidth ? Ext.Element.getViewportWidth() : window.innerWidth) || 1024;
         var winHeight = Math.max(540, Math.min(Math.floor(vh * 0.8), vh - 90));
-        var winWidth = Math.max(760, Math.min(Math.floor(vw * 0.78), 1020));
+        var winWidth = Math.max(760, Math.min(Math.floor(vw * 0.8), vw - 40));
 
         // Top-level tabs: App Relocation + HDD Monitor
         var diskwatchPanel = fn.createDiskwatchPanel();

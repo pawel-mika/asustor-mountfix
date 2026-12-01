@@ -217,6 +217,160 @@ get_hdd_power_states_json() {
 }
 
 ####################################################################
+# Extract space-separated disk names currently in standby/sleeping
+# from get_hdd_power_states_json output (matches standby & standby(0x0))
+####################################################################
+_diskwatch_standby_disks_from_json() {
+    printf '%s\n' "${1:-}" | awk '
+        {
+            s = $0
+            out = ""
+            while (match(s, /"disk":"[^"]*","state":"(standby|sleeping)/)) {
+                seg = substr(s, RSTART, RLENGTH)
+                sub(/^"disk":"/, "", seg)
+                sub(/","state":.*$/, "", seg)
+                if (seg != "") out = (out == "" ? seg : out " " seg)
+                s = substr(s, RSTART + RLENGTH)
+            }
+            print out
+        }
+    '
+}
+
+####################################################################
+# Detect NAS ADM Web & SSH ports once at worker startup (no HDD I/O
+# during idle loop). Prints: web_ports<TAB>ssh_ports
+####################################################################
+_diskwatch_detect_service_ports() {
+    local nas_conf="${DISKWATCH_NAS_CONF:-/etc/nas.conf}"
+    local sshd_conf="${DISKWATCH_SSHD_CONF:-/etc/ssh/sshd_config}"
+    local web_ports="8000,8001,1800,1801"
+    local ssh_ports="22"
+    local p
+
+    if [ -r "$nas_conf" ]; then
+        for p in $(awk -F'=' '/^[ \t]*(WebPort|WebSSLPort|HttpPort|HttpsPort)[ \t]*=/ { gsub(/[^0-9]/, "", $2); if ($2+0 > 0) print $2 }' "$nas_conf" 2>/dev/null); do
+            case ",$web_ports," in
+                *",$p,"*) ;;
+                *) web_ports="$web_ports,$p" ;;
+            esac
+        done
+        for p in $(awk '
+            /^[ \t]*\[/ { in_ssh = ($0 ~ /^[ \t]*\[[Ss][Ss][Hh][Dd]?\]/); next }
+            in_ssh && /^[ \t]*Port[ \t]*=/ { sub(/^[^=]*=/, ""); gsub(/[^0-9]/, ""); if ($0+0 > 0) print $0 }
+        ' "$nas_conf" 2>/dev/null); do
+            case ",$ssh_ports," in
+                *",$p,"*) ;;
+                *) ssh_ports="$ssh_ports,$p" ;;
+            esac
+        done
+    fi
+    if [ -r "$sshd_conf" ]; then
+        for p in $(awk '/^[ \t]*Port[ \t]+[0-9]+/ { print $2 }' "$sshd_conf" 2>/dev/null); do
+            case ",$ssh_ports," in
+                *",$p,"*) ;;
+                *) ssh_ports="$ssh_ports,$p" ;;
+            esac
+        done
+    fi
+    printf '%s\t%s\n' "$web_ports" "$ssh_ports"
+}
+
+####################################################################
+# Snapshot active external TCP clients from /proc/net/tcp (+ tcp6)
+# 100% RAM-only, zero subprocesses beyond awk, never wakes HDDs.
+# Prints compact deduplicated list: "SMB(192.168.1.110), ADM-Web(...)"
+####################################################################
+_diskwatch_snap_net_clients() {
+    local web_ports="${1:-8000,8001,1800,1801}"
+    local ssh_ports="${2:-22}"
+    local proc_root="${PROC_ROOT:-/proc}"
+    local tcp4="$proc_root/net/tcp"
+    local tcp6="$proc_root/net/tcp6"
+    local files=""
+
+    [ -r "$tcp4" ] && files="$tcp4"
+    [ -r "$tcp6" ] && files="${files:+$files }$tcp6"
+    [ -n "$files" ] || return 0
+
+    # shellcheck disable=SC2086
+    awk -v web_csv="$web_ports" -v ssh_csv="$ssh_ports" '
+        function hex2dec(h,    i, n, c, d, v) {
+            v = 0
+            h = toupper(h)
+            n = length(h)
+            for (i = 1; i <= n; i++) {
+                c = substr(h, i, 1)
+                d = index("0123456789ABCDEF", c) - 1
+                if (d < 0) return -1
+                v = v * 16 + d
+            }
+            return v
+        }
+        function decode_ip(hex,    h8, b1, b2, b3, b4) {
+            hex = toupper(hex)
+            if (length(hex) == 8) {
+                h8 = hex
+            } else if (length(hex) == 32 && substr(hex, 1, 24) == "0000000000000000FFFF0000") {
+                h8 = substr(hex, 25, 8)
+            } else {
+                return ""
+            }
+            b4 = hex2dec(substr(h8, 1, 2))
+            b3 = hex2dec(substr(h8, 3, 2))
+            b2 = hex2dec(substr(h8, 5, 2))
+            b1 = hex2dec(substr(h8, 7, 2))
+            if (b1 < 0 || b2 < 0 || b3 < 0 || b4 < 0) return ""
+            if (b1 == 127 || (b1 == 0 && b2 == 0 && b3 == 0 && b4 == 0)) return ""
+            return b1 "." b2 "." b3 "." b4
+        }
+        BEGIN {
+            n = split(web_csv, a, ",")
+            for (i = 1; i <= n; i++) if (a[i] != "") web[a[i] + 0] = 1
+            n = split(ssh_csv, a, ",")
+            for (i = 1; i <= n; i++) if (a[i] != "") ssh[a[i] + 0] = 1
+            count = 0
+        }
+        FNR == 1 { next }
+        {
+            st = toupper($4)
+            # 01 = ESTABLISHED, 06 = TIME_WAIT
+            if (st != "01" && st != "06") next
+            split($2, loc, ":")
+            split($3, rem, ":")
+            if (loc[2] == "" || rem[1] == "") next
+            lport = hex2dec(loc[2])
+            ip = decode_ip(rem[1])
+            if (ip == "") next
+
+            svc = ""
+            if (lport == 445 || lport == 139) svc = "SMB"
+            else if (lport in web) svc = "ADM-Web"
+            else if (lport in ssh) svc = "SSH"
+            else if (lport == 8200) svc = "DLNA"
+            else if (lport == 2049) svc = "NFS"
+            else if (lport == 21) svc = "FTP"
+            else next
+
+            tag = svc "(" ip ")"
+            if (!(tag in seen)) {
+                seen[tag] = 1
+                order[++count] = tag
+            }
+        }
+        END {
+            out = ""
+            lim = (count > 6 ? 6 : count)
+            for (i = 1; i <= lim; i++) {
+                out = (out == "" ? order[i] : out ", " order[i])
+            }
+            if (count > 6) out = out " (+" (count - 6) ")"
+            print out
+        }
+    ' $files 2>/dev/null || true
+}
+
+####################################################################
 # Detect best available I/O collector:
 #   Prints "iotop-static:<path>" if probe succeeds, else "proc-io:"
 ####################################################################
@@ -508,6 +662,7 @@ _diskwatch_write_status_json() {
     local culprits_file="${12}"
     local timeline_file="${13}"
     local err_msg="${14:-}"
+    local wakeup_count="${15:-0}"
 
     local status_file="$DISKWATCH_STATUS_FILE"
     local tmp_file="${status_file}.tmp.$$"
@@ -582,8 +737,9 @@ _diskwatch_write_status_json() {
             NF >= 1 && $1 != "" {
                 if (!first) printf ","
                 first = 0
-                printf "{\"time\":\"%s\",\"devices\":\"%s\",\"processes\":\"%s\"}",
-                    esc($1), esc($2), esc($3)
+                wk = ($4 == "1" ? "true" : "false")
+                printf "{\"time\":\"%s\",\"devices\":\"%s\",\"processes\":\"%s\",\"wakeup\":%s,\"clients\":\"%s\"}",
+                    esc($1), esc($2), esc($3), wk, esc($5)
             }
             END { printf "]" }
         ' "$timeline_file")
@@ -595,10 +751,10 @@ _diskwatch_write_status_json() {
     updated_esc=$(json_escape "$updated_at")
     err_esc=$(json_escape "$err_msg")
 
-    printf '{"state":"%s","collector":"%s","duration":%d,"interval":%d,"elapsed":%d,"startedAt":"%s","updatedAt":"%s","hddDevices":%s,"hddPower":%s,"hddReadKB":%d,"hddWriteKB":%d,"eventCount":%d,"error":"%s","culprits":%s,"timeline":%s}\n' \
+    printf '{"state":"%s","collector":"%s","duration":%d,"interval":%d,"elapsed":%d,"startedAt":"%s","updatedAt":"%s","hddDevices":%s,"hddPower":%s,"hddReadKB":%d,"hddWriteKB":%d,"eventCount":%d,"wakeupCount":%d,"error":"%s","culprits":%s,"timeline":%s}\n' \
         "$state_esc" "$collector_esc" "$duration" "$interval" "$elapsed" \
         "$started_esc" "$updated_esc" "$devs_json" "$power_json" \
-        "$total_rkb" "$total_wkb" "$event_count" "$err_esc" \
+        "$total_rkb" "$total_wkb" "$event_count" "$wakeup_count" "$err_esc" \
         "$culprits_json" "$timeline_json" > "$tmp_file" && mv "$tmp_file" "$status_file"
 }
 
@@ -720,10 +876,11 @@ _diskwatch_worker_loop() {
     local timeline_file="$state_dir/timeline.tsv"
 
     local start_ts now_ts end_ts elapsed started_at power_json
-    local total_rkb=0 total_wkb=0 event_count=0
+    local total_rkb=0 total_wkb=0 event_count=0 wakeup_count=0
     local ds_delta_summary sample_base_rkb sample_base_wkb
     local stopped_by_signal=0
     local my_pid="$$"
+    local prev_standby_disks="" cur_standby_disks="" svc_ports web_ports ssh_ports
 
     mkdir -p "$state_dir"
     rm -f "$state_dir/stop.req"
@@ -732,6 +889,10 @@ _diskwatch_worker_loop() {
 
     discover_hdd_devices "$state_dir"
     power_json=$(get_hdd_power_states_json "$base_file")
+    prev_standby_disks=$(_diskwatch_standby_disks_from_json "$power_json")
+    svc_ports=$(_diskwatch_detect_service_ports)
+    web_ports=$(printf '%s\n' "$svc_ports" | awk -F'\t' '{print $1}')
+    ssh_ports=$(printf '%s\n' "$svc_ports" | awk -F'\t' '{print $2}')
 
     # Initialize baselines BEFORE the loop so the first sample never emits a false wakeup
     _diskwatch_snap_diskstats "$watch_file" > "$prev_ds"
@@ -746,7 +907,7 @@ _diskwatch_worker_loop() {
 
     # Write initial running status
     _diskwatch_write_status_json "running" "$collector_name" "$duration" "$interval" 0 \
-        "$started_at" "$base_file" "$power_json" 0 0 0 "$culprits_file" "$timeline_file" ""
+        "$started_at" "$base_file" "$power_json" 0 0 0 "$culprits_file" "$timeline_file" "" 0
 
     trap 'stopped_by_signal=1' TERM INT
 
@@ -877,7 +1038,27 @@ _diskwatch_worker_loop() {
             done < "$sample_io"
 
             [ -n "$event_procs" ] || event_procs="(kernel/short-lived process)"
-            printf '%s\t%s\t%s\n' "$ts_hms" "$ds_delta_summary" "$event_procs" >> "$timeline_file"
+
+            # Detect standby -> active transition (hdparm -C never wakes sleeping drives)
+            local is_wakeup=0 woke_disk="" net_clients=""
+            if [ -n "$prev_standby_disks" ]; then
+                power_json=$(get_hdd_power_states_json "$base_file")
+                cur_standby_disks=$(_diskwatch_standby_disks_from_json "$power_json")
+                last_power_ts=$(date +%s)
+                for woke_disk in $prev_standby_disks; do
+                    case " $cur_standby_disks " in
+                        *" $woke_disk "*) ;;
+                        *) is_wakeup=1; break ;;
+                    esac
+                done
+                prev_standby_disks="$cur_standby_disks"
+                if [ "$is_wakeup" -eq 1 ]; then
+                    wakeup_count=$((wakeup_count + 1))
+                fi
+            fi
+
+            net_clients=$(_diskwatch_snap_net_clients "$web_ports" "$ssh_ports")
+            printf '%s\t%s\t%s\t%d\t%s\n' "$ts_hms" "$ds_delta_summary" "$event_procs" "$is_wakeup" "$net_clients" >> "$timeline_file"
 
             # Cap timeline to DISKWATCH_MAX_TIMELINE entries
             if [ "$(wc -l < "$timeline_file")" -gt "$DISKWATCH_MAX_TIMELINE" ]; then
@@ -894,12 +1075,13 @@ _diskwatch_worker_loop() {
         # Refresh HDD standby/active state every ~60s on long runs (hdparm -C never wakes sleeping drives)
         if [ $((now_ts - last_power_ts)) -ge 60 ]; then
             power_json=$(get_hdd_power_states_json "$base_file")
+            prev_standby_disks=$(_diskwatch_standby_disks_from_json "$power_json")
             last_power_ts="$now_ts"
         fi
 
         _diskwatch_write_status_json "running" "$collector_name" "$duration" "$interval" "$elapsed" \
             "$started_at" "$base_file" "$power_json" "$total_rkb" "$total_wkb" "$event_count" \
-            "$culprits_file" "$timeline_file" ""
+            "$culprits_file" "$timeline_file" "" "$wakeup_count"
     done
 
     now_ts=$(date +%s)
@@ -915,7 +1097,7 @@ _diskwatch_worker_loop() {
 
     _diskwatch_write_status_json "$final_state" "$collector_name" "$duration" "$interval" "$elapsed" \
         "$started_at" "$base_file" "$power_json" "$total_rkb" "$total_wkb" "$event_count" \
-        "$culprits_file" "$timeline_file" ""
+        "$culprits_file" "$timeline_file" "" "$wakeup_count"
 
     release_diskwatch_lock "$lock_owner"
 }
@@ -1075,7 +1257,7 @@ get_diskwatch_status_json() {
         done < "$tmp_state/base_disks.txt"
         devs_json="$devs_json]"
         rm -rf "$tmp_state"
-        printf '{"state":"idle","collector":"%s","duration":0,"interval":0,"elapsed":0,"startedAt":"","updatedAt":"","hddDevices":%s,"hddPower":%s,"hddReadKB":0,"hddWriteKB":0,"eventCount":0,"error":"","culprits":[],"timeline":[]}\n' \
+        printf '{"state":"idle","collector":"%s","duration":0,"interval":0,"elapsed":0,"startedAt":"","updatedAt":"","hddDevices":%s,"hddPower":%s,"hddReadKB":0,"hddWriteKB":0,"eventCount":0,"wakeupCount":0,"error":"","culprits":[],"timeline":[]}\n' \
             "$(json_escape "$collector_name")" "$devs_json" "$power_json"
         return 0
     fi

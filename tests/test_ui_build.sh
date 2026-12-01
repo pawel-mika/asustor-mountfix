@@ -880,8 +880,34 @@ ajaxQueue[1].success({ success: true, config: { targetVolume: '/volume2' }, apps
 assert.strictEqual(applyDisabled, false, 'loadConfig success must re-enable #btnApply');
 
 sandbox.AS.ARC.ajax = origAjaxTwoTier;
+
+// Test: HDD Monitor v2 UI helpers (formatDwDevicesHtml, escapeCsvField, 80% window width, Timeline 80/20 flex)
+assert.strictEqual(typeof dwProto.formatDwDevicesHtml, 'function', 'formatDwDevicesHtml must exist');
+assert.strictEqual(typeof dwProto.escapeCsvField, 'function', 'escapeCsvField must exist');
+assert.strictEqual(typeof dwProto.exportDiskwatch, 'function', 'exportDiskwatch must exist');
+assert.strictEqual(typeof dwProto.showTimelineEventDetails, 'function', 'showTimelineEventDetails must exist');
+
+const meta = {};
+const renderedDevs = dwProto.formatDwDevicesHtml(
+    'sdb(+0K/+18K) sdb2(+0K/+13K) sdb4(+0K/+5K) sda(+0K/+18K) md0(+0K/+12K) md1(+0K/+4K)',
+    meta,
+);
+assert(renderedDevs.includes('md1 W 4K'), 'formatDwDevicesHtml must render compact md1 badge');
+assert(renderedDevs.includes('md0 W 12K'), 'formatDwDevicesHtml must render compact md0 badge');
+assert(renderedDevs.includes('sdb W 18K'), 'formatDwDevicesHtml must include base disk summary');
+assert(!renderedDevs.includes('sdb2'), 'formatDwDevicesHtml must omit noisy partition tokens inline');
+assert(meta.tdAttr && meta.tdAttr.includes('sdb2'), 'formatDwDevicesHtml tooltip must preserve partition details');
+
+assert.strictEqual(dwProto.escapeCsvField('plain'), 'plain');
+assert.strictEqual(dwProto.escapeCsvField('a,b'), '"a,b"');
+assert.strictEqual(dwProto.escapeCsvField('say "hi"'), '"say ""hi"""');
 EOF
 fi
+
+# Static checks for 80% desktop width, Timeline 80/20 flex, and Export button
+grep -q "Math.floor(vw \* 0.8)" "webman/mf_core.js" || { echo "FAIL: mf_core.js must use 80% viewport width"; exit 1; }
+grep -q "itemId: 'btnDwExport'" "webman/mf_diskwatch.js" || { echo "FAIL: mf_diskwatch.js must define #btnDwExport"; exit 1; }
+grep -q "flex: 4" "webman/mf_diskwatch.js" || { echo "FAIL: mf_diskwatch.js Timeline HDD Devices column must use flex: 4"; exit 1; }
 
 echo "PASS: UI build verification passed."
 

@@ -136,6 +136,19 @@ Neither `/proc/<pid>/io` nor `iotop` tells you **which volume** a process touche
   - **Tab 2 — Timeline:** Chronological list of actual HDD activity events (`HH:MM:SS | dev (+R/+W) | active processes`).
   - Badge indicating which collector ran (`iotop-static` vs `/proc/io`).
 
+### 3.4 HDD Monitor v2: Wakeup Transitions, Network Client Attribution & Export
+
+> **Status:** **Planned / In Progress** — motivated by field investigations of open ADM browser tabs (`volume.cgi` short-lived CGI polling) and hidden macOS `nobrowse` SMB mounts (`dirty_writeback` 4 KB metadata flushes every ~30 min), both of which appear in `iotop-static` only as `(kernel/short-lived process)`.
+
+1. **Real `standby -> active` wakeup detection (`wakeupCount` + `[WAKE]` badge):**
+   - Track per-disk standby state between `hdparm -C` checks (read-only, never wakes sleeping drives). When HDD I/O occurs after any base disk was in `standby`/`sleeping`, re-check `hdparm -C`, mark the timeline row as `wakeup: true`, and increment `wakeupCount` separately from total `eventCount`.
+2. **Zero-HDD-I/O network client snapshot (`/proc/net/tcp`):**
+   - On each HDD I/O event, parse `/proc/net/tcp` (and `tcp6` if present) in POSIX `awk` for `ESTABLISHED` / `TIME_WAIT` non-loopback clients on known NAS ports (`SMB` 445/139, `ADM-Web` from `/etc/nas.conf`, `SSH` from `/etc/ssh/sshd_config`, `DLNA` 8200, `NFS` 2049, `FTP` 21) and attach deduplicated `Service(IP)` tags to the timeline entry.
+3. **UI Ergonomics & Client-Side Export:**
+   - Widen the MountFix ADM window to 80% of the ExtJS desktop viewport width (removing the 1020px cap).
+   - Scale Timeline columns (`Time` fixed, `HDD Devices (+R/+W)` 80% / `flex: 4`, `Active Processes` 20% / `flex: 1`) with compact array-first device badges (`md1 W 4K`, `md0 W 12K`) and multi-line hover tooltips (plus double-click copyable detail popup) instead of cell wrapping.
+   - Add an in-browser **Export ▾** menu (`JSON` full report, `CSV` Summary, `CSV` Timeline) using `Blob` downloads with zero NAS/HDD I/O.
+
 ---
 
 ## 4. ARM / ARM64 ASUSTOR Platform Support

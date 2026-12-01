@@ -308,9 +308,71 @@ jq -e '
 # 9c. Corrupted status file self-heals on GET diskwatch.cgi?act=status
 printf '{"state":"running","culprits":[{"dState":11:10:40}]}\n' > "$DISKWATCH_STATUS_FILE"
 OUT_HEAL=$(REQUEST_METHOD=GET QUERY_STRING="act=status&sid=GOODSID" "$REPO_ROOT/webman/diskwatch.cgi" | sed -n '/^{/,$p')
-printf '%s\n' "$OUT_HEAL" | jq -e '.success == true and .result.state == "idle"' >/dev/null || {
+printf '%s\n' "$OUT_HEAL" | jq -e '.success == true and .result.state == "idle" and .result.wakeupCount == 0' >/dev/null || {
     echo "FAIL: corrupted status file did not self-heal: $OUT_HEAL"
     exit 1
 }
+
+# 10a. Standby parser handles both standby and ASUSTOR standby(0x0) / sleeping
+SB_OUT=$(_diskwatch_standby_disks_from_json '[{"disk":"sda","state":"standby(0x0)"},{"disk":"sdb","state":"active/idle(0xff)"},{"disk":"sdc","state":"sleeping"},{"disk":"sdd","state":"unknown"}]')
+[ "$SB_OUT" = "sda sdc" ] || { echo "FAIL: standby disk parser got '$SB_OUT', expected 'sda sdc'"; exit 1; }
+
+# 10b. Service port detection reads ADM HttpPort/HttpsPort and [Sshd] Port from nas.conf
+MOCK_NAS_CONF="$TMP/mock_nas.conf"
+cat > "$MOCK_NAS_CONF" <<'EOF'
+[Basic]
+HttpPort = 8080
+HttpsPort = 8443
+[Mail]
+Port = 25
+[Sshd]
+Enable = Yes
+Port = 2282
+EOF
+PORTS_OUT=$(DISKWATCH_NAS_CONF="$MOCK_NAS_CONF" DISKWATCH_SSHD_CONF="$TMP/nonexistent_sshd" _diskwatch_detect_service_ports)
+printf '%s\n' "$PORTS_OUT" | grep -q "8080" || { echo "FAIL: HttpPort 8080 missing from '$PORTS_OUT'"; exit 1; }
+printf '%s\n' "$PORTS_OUT" | grep -q "8443" || { echo "FAIL: HttpsPort 8443 missing from '$PORTS_OUT'"; exit 1; }
+printf '%s\n' "$PORTS_OUT" | grep -q "2282" || { echo "FAIL: [Sshd] Port 2282 missing from '$PORTS_OUT'"; exit 1; }
+printf '%s\n' "$PORTS_OUT" | grep -qv "25" || { echo "FAIL: [Mail] Port 25 must not be picked up as SSH port: '$PORTS_OUT'"; exit 1; }
+
+# 10c. Network client snapshot parses /proc/net/tcp & tcp6 (SMB, ADM-Web, SSH, DLNA), skips LISTEN & loopback
+NET_PROC="$TMP/proc_net"
+mkdir -p "$NET_PROC/net"
+# 192.168.1.250 = FA01A8C0, 192.168.1.110 = 6E01A8C0, 192.168.1.210 = D201A8C0, 127.0.0.1 = 0100007F
+# Ports: 445=01BD, 1801=0709, 2282=08EA, 8200=2008
+cat > "$NET_PROC/net/tcp" <<'EOF'
+  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: FA01A8C0:01BD 6E01A8C0:F8DE 01 00000000:00000000 00:00000000 00000000     0        0 100
+   1: FA01A8C0:01BD 6E01A8C0:F8DF 01 00000000:00000000 00:00000000 00000000     0        0 101
+   2: FA01A8C0:0709 6E01A8C0:C001 01 00000000:00000000 00:00000000 00000000     0        0 102
+   3: FA01A8C0:2008 D201A8C0:D001 06 00000000:00000000 00:00000000 00000000     0        0 103
+   4: 00000000:01BD 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 104
+   5: 0100007F:0709 0100007F:C002 01 00000000:00000000 00:00000000 00000000     0        0 105
+EOF
+cat > "$NET_PROC/net/tcp6" <<'EOF'
+  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0000000000000000FFFF0000FA01A8C0:08EA 0000000000000000FFFF00006E01A8C0:E001 01 00000000:00000000 00:00000000 00000000     0        0 200
+EOF
+CLIENTS_OUT=$(PROC_ROOT="$NET_PROC" _diskwatch_snap_net_clients "8000,8001,1800,1801" "22,2282")
+[ "$CLIENTS_OUT" = "SMB(192.168.1.110), ADM-Web(192.168.1.110), DLNA(192.168.1.210), SSH(192.168.1.110)" ] || {
+    echo "FAIL: _diskwatch_snap_net_clients got '$CLIENTS_OUT'"
+    exit 1
+}
+
+# 10d. Timeline JSON includes wakeup boolean, clients string, and top-level wakeupCount
+WK_TIME="$TMP/wk_timeline.tsv"
+printf '16:27:04\tmd1(+0K/+4K)\t(kernel/short-lived process)\t1\tSMB(192.168.1.110)\n' > "$WK_TIME"
+printf '16:28:06\tmd0(+0K/+12K)\tlogmand (+0K/+12K)\t0\t\n' >> "$WK_TIME"
+export DISKWATCH_STATUS_FILE="$TMP/wk.status.json"
+_diskwatch_write_status_json "done" "iotop-static" 300 3 300 "2026-12-01 16:25:00" \
+    "$DISC_DIR/base_disks.txt" "[]" 0 16 2 "$SPEC_CULP" "$WK_TIME" "" 1
+jq -e '
+    .wakeupCount == 1 and
+    .eventCount == 2 and
+    .timeline[0].wakeup == true and
+    .timeline[0].clients == "SMB(192.168.1.110)" and
+    .timeline[1].wakeup == false and
+    .timeline[1].clients == ""
+' "$DISKWATCH_STATUS_FILE" >/dev/null || { echo "FAIL: wakeup/clients status JSON invalid: $(cat "$DISKWATCH_STATUS_FILE")"; exit 1; }
 
 echo "PASS: diskwatch behavioral & CGI tests passed."

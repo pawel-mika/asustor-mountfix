@@ -1318,6 +1318,232 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
         return (mins < 10 ? '0' : '') + mins + ':' + (secs < 10 ? '0' : '') + secs;
     },
 
+    escapeCsvField: function (val) {
+        var s = val === null || val === undefined ? '' : String(val);
+        if (/[",\r\n]/.test(s)) {
+            return '"' + s.replace(/"/g, '""') + '"';
+        }
+        return s;
+    },
+
+    downloadDwFile: function (filename, content, mimeType) {
+        try {
+            var blob = new Blob([content], { type: mimeType || 'text/plain;charset=utf-8' });
+            var url = URL.createObjectURL(blob);
+            var a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(function () {
+                URL.revokeObjectURL(url);
+            }, 1000);
+        } catch (e) {
+            if (this.updateStatus) {
+                this.updateStatus('Export failed: ' + (e && e.message ? e.message : e), true);
+            }
+        }
+    },
+
+    exportDiskwatch: function (format) {
+        var data = this._lastDwStatus;
+        if (!data) return;
+
+        var now = new Date();
+        var pad = function (n) {
+            return n < 10 ? '0' + n : String(n);
+        };
+        var stamp =
+            now.getFullYear() +
+            pad(now.getMonth() + 1) +
+            pad(now.getDate()) +
+            '-' +
+            pad(now.getHours()) +
+            pad(now.getMinutes()) +
+            pad(now.getSeconds());
+
+        if (format === 'json') {
+            this.downloadDwFile(
+                'mountfix-hdd-monitor-' + stamp + '.json',
+                JSON.stringify(data, null, 2) + '\n',
+                'application/json;charset=utf-8',
+            );
+            return;
+        }
+
+        var fn = this;
+        var rows = [];
+        if (format === 'csv_summary') {
+            rows.push(['Process', 'AppCentral', 'Hits', 'ReadKB', 'WriteKB', 'DState', 'LastSeen', 'Relocation'].join(','));
+            (data.culprits || []).forEach(function (c) {
+                rows.push(
+                    [
+                        fn.escapeCsvField(c.process),
+                        fn.escapeCsvField(c.appName),
+                        c.hits || 0,
+                        c.readKB || 0,
+                        c.writeKB || 0,
+                        c.dState || 0,
+                        fn.escapeCsvField(c.lastSeen),
+                        fn.escapeCsvField(c.relocationStatus),
+                    ].join(','),
+                );
+            });
+            this.downloadDwFile('mountfix-hdd-summary-' + stamp + '.csv', rows.join('\n') + '\n', 'text/csv;charset=utf-8');
+        } else if (format === 'csv_timeline') {
+            rows.push(['Time', 'Wakeup', 'Devices', 'Processes', 'Clients'].join(','));
+            (data.timeline || []).forEach(function (t) {
+                rows.push(
+                    [
+                        fn.escapeCsvField(t.time),
+                        t.wakeup ? 'true' : 'false',
+                        fn.escapeCsvField(t.devices),
+                        fn.escapeCsvField(t.processes),
+                        fn.escapeCsvField(t.clients || ''),
+                    ].join(','),
+                );
+            });
+            this.downloadDwFile('mountfix-hdd-timeline-' + stamp + '.csv', rows.join('\n') + '\n', 'text/csv;charset=utf-8');
+        }
+    },
+
+    formatDwDevicesHtml: function (raw, meta) {
+        var str = raw ? String(raw) : '';
+        if (!str) return '';
+
+        var tokens = str.split(/\s+/);
+        var arrays = [];
+        var baseDisks = [];
+        var partitions = [];
+        var matched = 0;
+
+        tokens.forEach(function (tok) {
+            if (!tok) return;
+            var m = /^([a-zA-Z0-9_-]+)\(\+(\d+[KMGT]?)\/\+(\d+[KMGT]?)\)$/.exec(tok);
+            if (!m) return;
+            matched++;
+            var dev = m[1];
+            var r = m[2];
+            var w = m[3];
+            var delta = r === '0K' && w !== '0K' ? 'W ' + w : w === '0K' && r !== '0K' ? 'R ' + r : 'R ' + r + ' / W ' + w;
+            var item = { dev: dev, delta: delta, raw: tok };
+            if (/^md\d+$/.test(dev)) {
+                arrays.push(item);
+            } else if (/^sd[a-z]+$/.test(dev)) {
+                baseDisks.push(item);
+            } else {
+                partitions.push(item);
+            }
+        });
+
+        if (matched === 0) {
+            return Ext.String.htmlEncode(str);
+        }
+
+        if (meta) {
+            var tipLines = [];
+            if (arrays.length) {
+                tipLines.push('<b>RAID Arrays:</b> ' + Ext.String.htmlEncode(arrays.map(function (x) { return x.dev + ' (' + x.delta + ')'; }).join(', ')));
+            }
+            if (baseDisks.length) {
+                tipLines.push('<b>Physical Disks:</b> ' + Ext.String.htmlEncode(baseDisks.map(function (x) { return x.dev + ' (' + x.delta + ')'; }).join(', ')));
+            }
+            if (partitions.length) {
+                tipLines.push('<b>Partitions:</b> ' + Ext.String.htmlEncode(partitions.map(function (x) { return x.dev + ' (' + x.delta + ')'; }).join(', ')));
+            }
+            meta.tdAttr = 'data-qtip="' + Ext.String.htmlEncode(tipLines.join('<br/>')) + '"';
+        }
+
+        var parts = [];
+        arrays.forEach(function (a) {
+            var isSys = a.dev === 'md0';
+            var bg = isSys ? '#fef3c7' : '#eef2ff';
+            var fg = isSys ? '#92400e' : '#1e40af';
+            parts.push(
+                '<span style="display:inline-block;padding:0 5px;margin-right:4px;border-radius:3px;background:' +
+                    bg +
+                    ';color:' +
+                    fg +
+                    ';font-weight:bold;font-size:11px;">' +
+                    Ext.String.htmlEncode(a.dev + ' ' + a.delta) +
+                    '</span>',
+            );
+        });
+
+        var inlineDisks = baseDisks.length ? baseDisks : arrays.length ? [] : partitions;
+        if (inlineDisks.length) {
+            parts.push(
+                '<span style="color:#4b5563;">' +
+                    Ext.String.htmlEncode(
+                        inlineDisks
+                            .map(function (d) {
+                                return d.dev + ' ' + d.delta;
+                            })
+                            .join(' \u00b7 '),
+                    ) +
+                    '</span>',
+            );
+        }
+
+        return parts.join(' ');
+    },
+
+    showTimelineEventDetails: function (record) {
+        if (!record) return;
+        var time = record.get('time') || '';
+        var wakeup = !!record.get('wakeup');
+        var devices = record.get('devices') || '';
+        var processes = record.get('processes') || '';
+        var clients = record.get('clients') || '';
+
+        var html =
+            '<div style="font-family:monospace;font-size:12px;line-height:1.6;user-select:text;">' +
+            '<div><b>Time:</b> ' +
+            Ext.String.htmlEncode(time) +
+            (wakeup ? ' <span style="background:#f97316;color:#fff;padding:1px 5px;border-radius:3px;font-size:10px;font-weight:bold;">WAKEUP</span>' : '') +
+            '</div>' +
+            '<div style="margin-top:6px;"><b>Active Processes:</b><br/>' +
+            Ext.String.htmlEncode(processes) +
+            '</div>' +
+            '<div style="margin-top:6px;"><b>Network Clients:</b><br/>' +
+            Ext.String.htmlEncode(clients || 'None detected') +
+            '</div>' +
+            '<div style="margin-top:6px;"><b>HDD Devices (raw):</b><br/>' +
+            Ext.String.htmlEncode(devices) +
+            '</div>' +
+            '</div>';
+
+        var detailWin = Ext.create('AS.ARC.subWindow', {
+            title: 'Timeline Event Details (' + Ext.String.htmlEncode(time) + ')',
+            width: 560,
+            height: 290,
+            modal: true,
+            resizable: true,
+            layout: 'fit',
+            items: [
+                {
+                    xtype: 'panel',
+                    border: false,
+                    autoScroll: true,
+                    bodyPadding: '12 16',
+                    html: html,
+                },
+            ],
+            fbar: [
+                {
+                    xtype: 'button',
+                    text: 'Close',
+                    width: 80,
+                    handler: function () {
+                        detailWin.close();
+                    },
+                },
+            ],
+        });
+        detailWin.show();
+    },
+
     createDiskwatchPanel: function () {
         var fn = this;
 
@@ -1356,7 +1582,7 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
         });
 
         var timelineStore = Ext.create('Ext.data.Store', {
-            fields: ['time', 'devices', 'processes'],
+            fields: ['time', 'devices', 'processes', 'wakeup', 'clients'],
             data: [],
         });
 
@@ -1442,10 +1668,38 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
                                     itemId: 'btnDwRefresh',
                                     text: 'Refresh',
                                     width: 78,
-                                    margin: '0 10 0 0',
+                                    margin: '0 6 0 0',
                                     handler: function () {
                                         fn.refreshDiskwatchStatus();
                                     },
+                                },
+                                {
+                                    xtype: 'button',
+                                    itemId: 'btnDwExport',
+                                    text: 'Export',
+                                    width: 78,
+                                    disabled: true,
+                                    margin: '0 10 0 0',
+                                    menu: [
+                                        {
+                                            text: 'Export JSON (Full Report)',
+                                            handler: function () {
+                                                fn.exportDiskwatch('json');
+                                            },
+                                        },
+                                        {
+                                            text: 'Export CSV (Summary)',
+                                            handler: function () {
+                                                fn.exportDiskwatch('csv_summary');
+                                            },
+                                        },
+                                        {
+                                            text: 'Export CSV (Timeline)',
+                                            handler: function () {
+                                                fn.exportDiskwatch('csv_timeline');
+                                            },
+                                        },
+                                    ],
                                 },
                                 {
                                     xtype: 'component',
@@ -1582,20 +1836,35 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
                                 emptyText: '<div style="padding:16px;color:#6b7280;">No HDD wakeup events in timeline yet.</div>',
                                 deferEmptyText: false,
                             },
+                            listeners: {
+                                itemdblclick: function (view, record) {
+                                    fn.showTimelineEventDetails(record);
+                                },
+                            },
                             columns: [
                                 {
                                     text: 'Time',
                                     dataIndex: 'time',
-                                    width: 78,
+                                    width: 112,
                                     menuDisabled: true,
+                                    renderer: function (v, meta, record) {
+                                        var ts = Ext.String.htmlEncode(v || '');
+                                        if (record && record.get('wakeup')) {
+                                            return (
+                                                ts +
+                                                ' <span style="background:#f97316;color:#fff;padding:0 4px;border-radius:3px;font-size:10px;font-weight:bold;">WAKE</span>'
+                                            );
+                                        }
+                                        return ts;
+                                    },
                                 },
                                 {
                                     text: 'HDD Devices (+R/+W)',
                                     dataIndex: 'devices',
-                                    width: 230,
+                                    flex: 4,
                                     menuDisabled: true,
-                                    renderer: function (v) {
-                                        return Ext.String.htmlEncode(v || '');
+                                    renderer: function (v, meta) {
+                                        return fn.formatDwDevicesHtml(v, meta);
                                     },
                                 },
                                 {
@@ -1603,8 +1872,22 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
                                     dataIndex: 'processes',
                                     flex: 1,
                                     menuDisabled: true,
-                                    renderer: function (v) {
-                                        return Ext.String.htmlEncode(v || '');
+                                    renderer: function (v, meta, record) {
+                                        var procs = v || '';
+                                        var clients = (record && record.get('clients')) || '';
+                                        var tipParts = ['<b>Processes:</b> ' + Ext.String.htmlEncode(procs)];
+                                        if (clients) {
+                                            tipParts.push('<b>Network Clients:</b> ' + Ext.String.htmlEncode(clients));
+                                        }
+                                        tipParts.push('<span style="color:#6b7280;font-size:10px;">Double-click row for copyable details</span>');
+                                        if (meta) {
+                                            meta.tdAttr = 'data-qtip="' + Ext.String.htmlEncode(tipParts.join('<br/>')) + '"';
+                                        }
+                                        var out = Ext.String.htmlEncode(procs);
+                                        if (clients) {
+                                            out += ' <span style="color:#0369a1;">[' + Ext.String.htmlEncode(clients) + ']</span>';
+                                        }
+                                        return out;
                                     },
                                 },
                             ],
@@ -1742,9 +2025,11 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
         var page = this;
         if (!page.win || page.win.isDestroyed || !res) return;
 
+        page._lastDwStatus = res;
         var running = res.state === 'running';
         var btnStart = page.win.down('#btnDwStart');
         var btnStop = page.win.down('#btnDwStop');
+        var btnExport = page.win.down('#btnDwExport');
         var combo = page.win.down('#dwDuration');
         var collectorCombo = page.win.down('#dwCollector');
         var progressEl = page.win.down('#dwProgressText');
@@ -1753,8 +2038,14 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
         var culpritsGrid = page.win.down('#dwCulpritsGrid');
         var timelineGrid = page.win.down('#dwTimelineGrid');
 
+        var hasExportData =
+            (Ext.isArray(res.culprits) && res.culprits.length > 0) ||
+            (Ext.isArray(res.timeline) && res.timeline.length > 0) ||
+            res.state === 'done' ||
+            res.state === 'stopped';
         if (btnStart) btnStart.setDisabled(running);
         if (btnStop) btnStop.setDisabled(!running);
+        if (btnExport) btnExport.setDisabled(!hasExportData);
         if (combo) combo.setDisabled(running);
         if (collectorCombo) collectorCombo.setDisabled(running);
 
@@ -1800,7 +2091,12 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
             if (Ext.isArray(res.hddPower) && res.hddPower.length > 0) {
                 res.hddPower.forEach(function (d) {
                     var st = d.state || 'unknown';
-                    var stColor = st === 'standby' || st === 'sleeping' ? '#16a34a' : st === 'unknown' ? '#6b7280' : '#d97706';
+                    var stColor =
+                        st.indexOf('standby') === 0 || st.indexOf('sleeping') === 0
+                            ? '#16a34a'
+                            : st === 'unknown'
+                              ? '#6b7280'
+                              : '#d97706';
                     powerParts.push(
                         '<b>' + Ext.String.htmlEncode(d.disk) + '</b>: <span style="color:' + stColor + ';">' + Ext.String.htmlEncode(st) + '</span>',
                     );
@@ -1810,6 +2106,8 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
             }
             var rStr = page.formatDwKb(res.hddReadKB);
             var wStr = page.formatDwKb(res.hddWriteKB);
+            var wkCount = parseInt(res.wakeupCount, 10) || 0;
+            var wkHtml = wkCount > 0 ? '<b style="color:#d97706;">' + wkCount + '</b>' : '<b>0</b>';
             summaryEl.update(
                 'HDD Power: ' +
                     powerParts.join(', ') +
@@ -1817,7 +2115,9 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
                     rStr +
                     ' / W ' +
                     wStr +
-                    '</b> &nbsp;|&nbsp; Wakeup events: <b>' +
+                    '</b> &nbsp;|&nbsp; Wakeups: ' +
+                    wkHtml +
+                    ' &nbsp;|&nbsp; I/O events: <b>' +
                     (res.eventCount || 0) +
                     '</b>',
             );
@@ -2188,11 +2488,11 @@ Ext.define('AS.ARC.apps.MountFix.core', {
             ],
         });
 
-        // Compute balanced desktop window size (~80% viewport height, landscape proportions)
+        // Compute balanced desktop window size (~80% viewport width & height)
         var vh = (Ext.Element && Ext.Element.getViewportHeight ? Ext.Element.getViewportHeight() : window.innerHeight) || 720;
         var vw = (Ext.Element && Ext.Element.getViewportWidth ? Ext.Element.getViewportWidth() : window.innerWidth) || 1024;
         var winHeight = Math.max(540, Math.min(Math.floor(vh * 0.8), vh - 90));
-        var winWidth = Math.max(760, Math.min(Math.floor(vw * 0.78), 1020));
+        var winWidth = Math.max(760, Math.min(Math.floor(vw * 0.8), vw - 40));
 
         // Top-level tabs: App Relocation + HDD Monitor
         var diskwatchPanel = fn.createDiskwatchPanel();
