@@ -206,7 +206,7 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
         var clients = record.get('clients') || '';
 
         var html =
-            '<div style="font-family:monospace;font-size:12px;line-height:1.6;user-select:text;">' +
+            '<div style="font-family:monospace;font-size:12px;line-height:1.6;user-select:text;overflow-wrap:break-word;word-break:break-word;">' +
             '<div><b>Time:</b> ' +
             Ext.String.htmlEncode(time) +
             (wakeup ? ' <span style="background:#f97316;color:#fff;padding:1px 5px;border-radius:3px;font-size:10px;font-weight:bold;">WAKEUP</span>' : '') +
@@ -223,9 +223,12 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
             '</div>';
 
         var detailWin = Ext.create('AS.ARC.subWindow', {
+            parentWin: this.win,
             title: 'Timeline Event Details (' + Ext.String.htmlEncode(time) + ')',
-            width: 560,
-            height: 290,
+            width: 680,
+            height: 460,
+            minWidth: 480,
+            minHeight: 320,
             modal: true,
             resizable: true,
             layout: 'fit',
@@ -234,6 +237,7 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
                     xtype: 'panel',
                     border: false,
                     autoScroll: true,
+                    bodyStyle: 'overflow-y: auto !important; overflow-x: hidden !important;',
                     bodyPadding: '12 16',
                     html: html,
                 },

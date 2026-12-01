@@ -911,6 +911,38 @@ assert(meta.tdAttr && meta.tdAttr.includes('sdb2'), 'formatDwDevicesHtml tooltip
 assert.strictEqual(dwProto.escapeCsvField('plain'), 'plain');
 assert.strictEqual(dwProto.escapeCsvField('a,b'), '"a,b"');
 assert.strictEqual(dwProto.escapeCsvField('say "hi"'), '"say ""hi"""');
+
+// Test: Timeline Event Details dialog is enlarged, resizable, and forces vertical scrolling
+const dwDialogs = [];
+const origDwCreate = dwSandbox.Ext.create;
+dwSandbox.Ext.create = (cls, cfg) => {
+    const dlg = { cls, cfg, shown: false, show() { this.shown = true; }, close() {} };
+    dwDialogs.push(dlg);
+    return dlg;
+};
+dwProto.showTimelineEventDetails.call(p, {
+    get: (k) =>
+        ({
+            time: '19:18:51',
+            wakeup: true,
+            devices: 'sdb(+8K/+116K) md0(+0K/+112K)',
+            processes: 'jbd2/md0-8 (+0K/+76K)',
+            clients: 'ADM-Web(192.168.1.110)',
+        })[k],
+});
+dwSandbox.Ext.create = origDwCreate;
+assert.strictEqual(dwDialogs.length, 1, 'showTimelineEventDetails must open AS.ARC.subWindow');
+assert.strictEqual(dwDialogs[0].cls, 'AS.ARC.subWindow');
+assert.strictEqual(dwDialogs[0].shown, true);
+assert(dwDialogs[0].cfg.width >= 640, 'Timeline Event Details dialog must be wide enough');
+assert(dwDialogs[0].cfg.height >= 420, 'Timeline Event Details dialog must be tall enough');
+assert.strictEqual(dwDialogs[0].cfg.resizable, true, 'Timeline Event Details dialog must be resizable');
+assert(dwDialogs[0].cfg.minWidth >= 400 && dwDialogs[0].cfg.minHeight >= 300, 'Timeline Event Details dialog must set minWidth/minHeight');
+assert.strictEqual(dwDialogs[0].cfg.items[0].autoScroll, true, 'Timeline Event Details panel must set autoScroll');
+assert(
+    /overflow-y:\s*auto\s*!important/.test(dwDialogs[0].cfg.items[0].bodyStyle || ''),
+    'Timeline Event Details panel must force overflow-y: auto !important so ADM CSS cannot hide scrollbars',
+);
 EOF
 fi
 
