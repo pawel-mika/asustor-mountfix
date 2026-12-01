@@ -117,45 +117,49 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
         }
     },
 
+    formatDwDeltaLabel: function (r, w) {
+        if (r === '0K' && w === '0K') return 'spin-up (0K)';
+        if (r === '0K' && w !== '0K') return 'W ' + w;
+        if (w === '0K' && r !== '0K') return 'R ' + r;
+        return 'R ' + r + ' / W ' + w;
+    },
+
+    parseDwDeviceTokens: function (raw) {
+        var fn = this;
+        var str = raw ? String(raw) : '';
+        var result = { arrays: [], baseDisks: [], partitions: [], matched: 0 };
+        if (!str) return result;
+
+        str.split(/\s+/).forEach(function (tok) {
+            if (!tok) return;
+            var m = /^([a-zA-Z0-9_-]+)\(\+(\d+[KMGT]?)\/\+(\d+[KMGT]?)\)$/.exec(tok);
+            if (!m) return;
+            result.matched++;
+            var dev = m[1];
+            var item = { dev: dev, delta: fn.formatDwDeltaLabel(m[2], m[3]), raw: tok };
+            if (/^md\d+$/.test(dev)) {
+                result.arrays.push(item);
+            } else if (/^sd[a-z]+$/.test(dev)) {
+                result.baseDisks.push(item);
+            } else {
+                result.partitions.push(item);
+            }
+        });
+        return result;
+    },
+
     formatDwDevicesHtml: function (raw, meta) {
         var str = raw ? String(raw) : '';
         if (!str) return '';
 
-        var tokens = str.split(/\s+/);
-        var arrays = [];
-        var baseDisks = [];
-        var partitions = [];
-        var matched = 0;
-
-        tokens.forEach(function (tok) {
-            if (!tok) return;
-            var m = /^([a-zA-Z0-9_-]+)\(\+(\d+[KMGT]?)\/\+(\d+[KMGT]?)\)$/.exec(tok);
-            if (!m) return;
-            matched++;
-            var dev = m[1];
-            var r = m[2];
-            var w = m[3];
-            var delta =
-                r === '0K' && w === '0K'
-                    ? 'spin-up (0K)'
-                    : r === '0K' && w !== '0K'
-                      ? 'W ' + w
-                      : w === '0K' && r !== '0K'
-                        ? 'R ' + r
-                        : 'R ' + r + ' / W ' + w;
-            var item = { dev: dev, delta: delta, raw: tok };
-            if (/^md\d+$/.test(dev)) {
-                arrays.push(item);
-            } else if (/^sd[a-z]+$/.test(dev)) {
-                baseDisks.push(item);
-            } else {
-                partitions.push(item);
-            }
-        });
-
-        if (matched === 0) {
+        var parsed = this.parseDwDeviceTokens(str);
+        if (parsed.matched === 0) {
             return Ext.String.htmlEncode(str);
         }
+
+        var arrays = parsed.arrays;
+        var baseDisks = parsed.baseDisks;
+        var partitions = parsed.partitions;
 
         if (meta) {
             var tipLines = [];
@@ -207,26 +211,188 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
 
     showTimelineEventDetails: function (record) {
         if (!record) return;
+        var fn = this;
+        var enc = Ext.String.htmlEncode;
         var time = record.get('time') || '';
         var wakeup = !!record.get('wakeup');
         var devices = record.get('devices') || '';
         var processes = record.get('processes') || '';
         var clients = record.get('clients') || '';
 
+        var labelStyle = 'font-size:12px;font-weight:700;color:#111827;margin-bottom:5px;';
+        var subLabelStyle = 'font-size:11px;font-weight:700;color:#4b5563;min-width:105px;display:inline-block;';
+        var boxStyle = 'background:#f9fafb;border:1px solid #e5e7eb;border-radius:4px;padding:8px 10px;margin-bottom:10px;';
+
+        // 1. Format Active Processes into compact pills (matching table R/W labels)
+        var procHtml = '';
+        if (processes) {
+            var procItems = String(processes)
+                .split(/,\s*/)
+                .filter(function (s) {
+                    return !!s;
+                });
+            procHtml = procItems
+                .map(function (pStr) {
+                    var pm = /^(.+?)\s*\(\+(\d+[KMGT]?)\/\+(\d+[KMGT]?)\)$/.exec(pStr);
+                    if (pm) {
+                        var deltaTxt = fn.formatDwDeltaLabel(pm[2], pm[3]);
+                        return (
+                            '<span style="display:inline-block;background:#ffffff;border:1px solid #d1d5db;border-radius:4px;padding:2px 8px;margin:2px 6px 2px 0;">' +
+                            '<span style="font-weight:700;color:#111827;">' +
+                            enc(pm[1]) +
+                            '</span> ' +
+                            '<span style="color:#2563eb;font-weight:600;">' +
+                            enc(deltaTxt) +
+                            '</span></span>'
+                        );
+                    }
+                    return (
+                        '<span style="display:inline-block;background:#ffffff;border:1px solid #d1d5db;border-radius:4px;padding:2px 8px;margin:2px 6px 2px 0;color:#374151;font-weight:600;">' +
+                        enc(pStr) +
+                        '</span>'
+                    );
+                })
+                .join('');
+        } else {
+            procHtml = '<span style="color:#6b7280;">None recorded</span>';
+        }
+
+        // 2. Format Network Context into subtle pills
+        var clientHtml = '';
+        if (clients) {
+            clientHtml = String(clients)
+                .split(/,\s*/)
+                .filter(function (s) {
+                    return !!s;
+                })
+                .map(function (cStr) {
+                    var cm = /^([A-Za-z0-9_-]+)\(([^)]+)\)$/.exec(cStr);
+                    if (cm) {
+                        return (
+                            '<span style="display:inline-block;background:#ffffff;border:1px solid #d1d5db;border-radius:4px;padding:2px 8px;margin:2px 6px 2px 0;">' +
+                            '<span style="font-weight:700;color:#374151;">' +
+                            enc(cm[1]) +
+                            '</span> ' +
+                            '<span style="color:#6b7280;">' +
+                            enc(cm[2]) +
+                            '</span></span>'
+                        );
+                    }
+                    return (
+                        '<span style="display:inline-block;background:#ffffff;border:1px solid #d1d5db;border-radius:4px;padding:2px 8px;margin:2px 6px 2px 0;color:#374151;">' +
+                        enc(cStr) +
+                        '</span>'
+                    );
+                })
+                .join('');
+        } else {
+            clientHtml = '<span style="color:#6b7280;">None detected during this sample window</span>';
+        }
+
+        // 3. Format HDD Devices into grouped RAID Arrays / Physical Disks / Partitions + copyable raw footer
+        var parsedDevs = fn.parseDwDeviceTokens(devices);
+        var devGroupsHtml = '';
+        if (parsedDevs.matched > 0) {
+            if (parsedDevs.arrays.length) {
+                var arrBadges = parsedDevs.arrays
+                    .map(function (a) {
+                        var isSys = a.dev === 'md0';
+                        var bg = isSys ? '#fef3c7' : '#eef2ff';
+                        var fg = isSys ? '#92400e' : '#1e40af';
+                        var border = isSys ? '#f59e0b' : '#c7d2fe';
+                        var role = isSys ? ' (ADM system)' : '';
+                        return (
+                            '<span style="display:inline-block;padding:2px 8px;margin:2px 6px 2px 0;border-radius:4px;background:' +
+                            bg +
+                            ';border:1px solid ' +
+                            border +
+                            ';color:' +
+                            fg +
+                            ';font-weight:700;">' +
+                            enc(a.dev + role + ' \u00b7 ' + a.delta) +
+                            '</span>'
+                        );
+                    })
+                    .join('');
+                devGroupsHtml += '<div style="margin-bottom:6px;"><span style="' + subLabelStyle + '">RAID Arrays:</span>' + arrBadges + '</div>';
+            }
+            if (parsedDevs.baseDisks.length) {
+                var diskBadges = parsedDevs.baseDisks
+                    .map(function (d) {
+                        return (
+                            '<span style="display:inline-block;padding:2px 8px;margin:2px 6px 2px 0;border-radius:4px;background:#ffffff;border:1px solid #d1d5db;color:#111827;">' +
+                            '<span style="font-weight:700;">' +
+                            enc(d.dev) +
+                            '</span> ' +
+                            '<span style="color:#4b5563;">' +
+                            enc(d.delta) +
+                            '</span></span>'
+                        );
+                    })
+                    .join('');
+                devGroupsHtml += '<div style="margin-bottom:6px;"><span style="' + subLabelStyle + '">Physical Disks:</span>' + diskBadges + '</div>';
+            }
+            if (parsedDevs.partitions.length) {
+                var partBadges = parsedDevs.partitions
+                    .map(function (pt) {
+                        return (
+                            '<span style="display:inline-block;padding:1px 6px;margin:2px 5px 2px 0;border-radius:3px;background:#f3f4f6;border:1px solid #e5e7eb;color:#4b5563;font-size:11px;">' +
+                            '<span style="font-weight:600;color:#374151;">' +
+                            enc(pt.dev) +
+                            '</span> ' +
+                            enc(pt.delta) +
+                            '</span>'
+                        );
+                    })
+                    .join('');
+                devGroupsHtml += '<div style="margin-bottom:6px;"><span style="' + subLabelStyle + '">Partitions:</span>' + partBadges + '</div>';
+            }
+            devGroupsHtml +=
+                '<div style="margin-top:6px;padding-top:6px;border-top:1px dashed #e5e7eb;font-size:11px;color:#6b7280;">' +
+                '<span style="font-weight:700;color:#4b5563;">Raw diskstats:</span> ' +
+                '<span style="font-family:monospace;">' +
+                enc(devices) +
+                '</span></div>';
+        } else {
+            devGroupsHtml = '<div style="font-family:monospace;font-size:11px;color:#374151;">' + enc(devices || '—') + '</div>';
+        }
+
+        var stateBadge = wakeup
+            ? '<span style="background:#f97316;color:#ffffff;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:700;margin-left:8px;">WAKEUP (standby \u2192 active)</span>'
+            : '<span style="background:#e5e7eb;color:#374151;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:600;margin-left:8px;">I/O on active HDD</span>';
+
         var html =
-            '<div style="font-family:monospace;font-size:12px;line-height:1.6;user-select:text;overflow-wrap:break-word;word-break:break-word;">' +
-            '<div><b>Time:</b> ' +
-            Ext.String.htmlEncode(time) +
-            (wakeup ? ' <span style="background:#f97316;color:#fff;padding:1px 5px;border-radius:3px;font-size:10px;font-weight:bold;">WAKEUP</span>' : '') +
+            '<div style="font-size:12px;line-height:1.6;color:#111827;user-select:text;overflow-wrap:break-word;word-break:break-word;">' +
+            '<div style="display:flex;align-items:center;margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid #e5e7eb;">' +
+            '<span style="font-weight:700;color:#374151;margin-right:6px;">Event Time:</span>' +
+            '<span style="font-size:14px;font-weight:700;color:#111827;">' +
+            enc(time) +
+            '</span>' +
+            stateBadge +
             '</div>' +
-            '<div style="margin-top:6px;"><b>Active Processes:</b><br/>' +
-            Ext.String.htmlEncode(processes) +
+            '<div style="' +
+            labelStyle +
+            '">Active Processes</div>' +
+            '<div style="' +
+            boxStyle +
+            '">' +
+            procHtml +
             '</div>' +
-            '<div style="margin-top:6px;"><b>Active Network Context (at time of I/O):</b><br/>' +
-            Ext.String.htmlEncode(clients || 'None detected') +
+            '<div style="' +
+            labelStyle +
+            '">Active Network Context <span style="font-weight:400;font-size:11px;color:#6b7280;">(concurrent TCP connections at time of I/O)</span></div>' +
+            '<div style="' +
+            boxStyle +
+            '">' +
+            clientHtml +
             '</div>' +
-            '<div style="margin-top:6px;"><b>HDD Devices (raw):</b><br/>' +
-            Ext.String.htmlEncode(devices) +
+            '<div style="' +
+            labelStyle +
+            '">HDD Activity Breakdown</div>' +
+            '<div style="' +
+            boxStyle +
+            'margin-bottom:0;">' +
+            devGroupsHtml +
             '</div>' +
             '</div>';
 

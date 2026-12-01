@@ -970,14 +970,14 @@ dwSandbox.Ext.create = (cls, cfg) => {
     dwDialogs.push(dlg);
     return dlg;
 };
-dwProto.showTimelineEventDetails.call(p, {
+dwProto.showTimelineEventDetails.call(dwPage, {
     get: (k) =>
         ({
             time: '19:18:51',
             wakeup: true,
-            devices: 'sdb(+8K/+116K) md0(+0K/+112K)',
-            processes: 'jbd2/md0-8 (+0K/+76K)',
-            clients: 'ADM-Web(192.168.1.110)',
+            devices: 'sdb(+8K/+116K) sdb2(+0K/+115K) md0(+0K/+112K) md1(+8K/+24K)',
+            processes: 'jbd2/md0-8 (+0K/+76K), jbd2/md1-8 (+0K/+16K)',
+            clients: 'DLNA(192.168.1.210), ADM-Web(192.168.1.110)',
         })[k],
 });
 dwSandbox.Ext.create = origDwCreate;
@@ -993,6 +993,12 @@ assert(
     /overflow-y:\s*auto\s*!important/.test(dwDialogs[0].cfg.items[0].bodyStyle || ''),
     'Timeline Event Details panel must force overflow-y: auto !important so ADM CSS cannot hide scrollbars',
 );
+const detailHtml = dwDialogs[0].cfg.items[0].html;
+assert(detailHtml.includes('font-weight:700'), 'Timeline Event Details must use explicit font-weight:700 so adm3.css does not flatten labels');
+assert(detailHtml.includes('RAID Arrays:') && detailHtml.includes('Physical Disks:') && detailHtml.includes('Partitions:'), 'Timeline Event Details must group RAID Arrays, Physical Disks, and Partitions');
+assert(detailHtml.includes('md0 (ADM system) · W 112K'), 'Timeline Event Details must render md0 system badge with compact delta');
+assert(detailHtml.includes('W 76K'), 'Timeline Event Details must render compact process R/W delta');
+assert(detailHtml.includes('Raw diskstats:'), 'Timeline Event Details must keep copyable raw diskstats footer');
 EOF
 fi
 
