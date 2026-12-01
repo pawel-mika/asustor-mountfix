@@ -83,12 +83,13 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
         var fn = this;
         var rows = [];
         if (format === 'csv_summary') {
-            rows.push(['Process', 'AppCentral', 'Hits', 'ReadKB', 'WriteKB', 'DState', 'LastSeen', 'Relocation'].join(','));
+            rows.push(['Process', 'AppCentral', 'Wakeups', 'Hits', 'ReadKB', 'WriteKB', 'DState', 'LastSeen', 'Relocation'].join(','));
             (data.culprits || []).forEach(function (c) {
                 rows.push(
                     [
                         fn.escapeCsvField(c.process),
                         fn.escapeCsvField(c.appName),
+                        c.wakeups || 0,
                         c.hits || 0,
                         c.readKB || 0,
                         c.writeKB || 0,
@@ -134,7 +135,14 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
             var dev = m[1];
             var r = m[2];
             var w = m[3];
-            var delta = r === '0K' && w !== '0K' ? 'W ' + w : w === '0K' && r !== '0K' ? 'R ' + r : 'R ' + r + ' / W ' + w;
+            var delta =
+                r === '0K' && w === '0K'
+                    ? 'spin-up (0K)'
+                    : r === '0K' && w !== '0K'
+                      ? 'W ' + w
+                      : w === '0K' && r !== '0K'
+                        ? 'R ' + r
+                        : 'R ' + r + ' / W ' + w;
             var item = { dev: dev, delta: delta, raw: tok };
             if (/^md\d+$/.test(dev)) {
                 arrays.push(item);
@@ -214,7 +222,7 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
             '<div style="margin-top:6px;"><b>Active Processes:</b><br/>' +
             Ext.String.htmlEncode(processes) +
             '</div>' +
-            '<div style="margin-top:6px;"><b>Network Clients:</b><br/>' +
+            '<div style="margin-top:6px;"><b>Active Network Context (at time of I/O):</b><br/>' +
             Ext.String.htmlEncode(clients || 'None detected') +
             '</div>' +
             '<div style="margin-top:6px;"><b>HDD Devices (raw):</b><br/>' +
@@ -289,12 +297,13 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
         });
 
         var culpritsStore = Ext.create('Ext.data.Store', {
-            fields: ['key', 'process', 'appName', 'hits', 'readKB', 'writeKB', 'dState', 'lastSeen', 'relocationStatus'],
+            fields: ['key', 'process', 'appName', 'wakeups', 'hits', 'readKB', 'writeKB', 'dState', 'lastSeen', 'relocationStatus'],
             data: [],
         });
 
         var timelineStore = Ext.create('Ext.data.Store', {
-            fields: ['time', 'devices', 'processes', 'wakeup', 'clients'],
+            fields: ['seq', 'time', 'devices', 'processes', 'wakeup', 'clients'],
+            sorters: [{ property: 'seq', direction: 'DESC' }],
             data: [],
         });
 
@@ -432,13 +441,39 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
                             ],
                         },
                         {
-                            xtype: 'component',
-                            itemId: 'dwHddSummary',
+                            xtype: 'fieldcontainer',
                             anchor: '100%',
-                            height: 20,
+                            height: 22,
                             margin: '6 0 0 0',
-                            style: 'font-size: 11px; color: #4b5563; line-height: 20px;',
-                            html: 'Click <b>Start</b> to monitor physical HDD activity. All state stays in RAM (<code>/tmp</code>) and never wakes sleeping drives.',
+                            layout: {
+                                type: 'hbox',
+                                align: 'middle',
+                            },
+                            items: [
+                                {
+                                    xtype: 'component',
+                                    itemId: 'dwHddSummary',
+                                    flex: 1,
+                                    height: 20,
+                                    style: 'font-size: 11px; color: #4b5563; line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;',
+                                    html: 'Click <b>Start</b> to monitor physical HDD activity. All state stays in RAM (<code>/tmp</code>) and never wakes sleeping drives.',
+                                },
+                                {
+                                    xtype: 'checkbox',
+                                    itemId: 'chkDwWakeupsOnly',
+                                    boxLabel: 'Wakeups only (Timeline)',
+                                    submitValue: false,
+                                    checked: false,
+                                    margin: '0 0 0 12',
+                                    listeners: {
+                                        change: function () {
+                                            if (fn._lastDwStatus) {
+                                                fn.applyDiskwatchStatus(fn._lastDwStatus);
+                                            }
+                                        },
+                                    },
+                                },
+                            ],
                         },
                     ],
                 },
@@ -478,6 +513,20 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
                                     menuDisabled: true,
                                     renderer: function (v) {
                                         return v ? '<b>' + Ext.String.htmlEncode(v) + '</b>' : '<span style="color:#9ca3af;">—</span>';
+                                    },
+                                },
+                                {
+                                    text: 'Wakeups',
+                                    dataIndex: 'wakeups',
+                                    width: 68,
+                                    align: 'right',
+                                    menuDisabled: true,
+                                    renderer: function (v) {
+                                        var n = parseInt(v, 10) || 0;
+                                        if (n > 0) {
+                                            return '<b style="color:#d97706;">' + n + '</b>';
+                                        }
+                                        return '<span style="color:#9ca3af;">0</span>';
                                     },
                                 },
                                 {
@@ -556,11 +605,12 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
                             columns: [
                                 {
                                     text: 'Time',
-                                    dataIndex: 'time',
+                                    dataIndex: 'seq',
                                     width: 112,
+                                    sortable: true,
                                     menuDisabled: true,
                                     renderer: function (v, meta, record) {
-                                        var ts = Ext.String.htmlEncode(v || '');
+                                        var ts = Ext.String.htmlEncode((record && record.get('time')) || '');
                                         if (record && record.get('wakeup')) {
                                             return (
                                                 ts +
@@ -574,6 +624,7 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
                                     text: 'HDD Devices (+R/+W)',
                                     dataIndex: 'devices',
                                     flex: 1,
+                                    sortable: false,
                                     menuDisabled: true,
                                     renderer: function (v, meta) {
                                         return fn.formatDwDevicesHtml(v, meta);
@@ -583,13 +634,14 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
                                     text: 'Active Processes',
                                     dataIndex: 'processes',
                                     flex: 1,
+                                    sortable: false,
                                     menuDisabled: true,
                                     renderer: function (v, meta, record) {
                                         var procs = v || '';
                                         var clients = (record && record.get('clients')) || '';
                                         var tipParts = ['<b>Processes:</b> ' + Ext.String.htmlEncode(procs)];
                                         if (clients) {
-                                            tipParts.push('<b>Network Clients:</b> ' + Ext.String.htmlEncode(clients));
+                                            tipParts.push('<b>Active Network Context:</b> ' + Ext.String.htmlEncode(clients));
                                         }
                                         tipParts.push('<span style="color:#6b7280;font-size:10px;">Double-click row for copyable details</span>');
                                         if (meta) {
@@ -597,7 +649,7 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
                                         }
                                         var out = Ext.String.htmlEncode(procs);
                                         if (clients) {
-                                            out += ' <span style="color:#0369a1;">[' + Ext.String.htmlEncode(clients) + ']</span>';
+                                            out += ' <span style="color:#6b7280;font-size:11px;">(net: ' + Ext.String.htmlEncode(clients) + ')</span>';
                                         }
                                         return out;
                                     },
@@ -839,7 +891,33 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
             culpritsGrid.getStore().loadData(res.culprits || []);
         }
         if (timelineGrid && timelineGrid.getStore) {
-            timelineGrid.getStore().loadData(res.timeline || []);
+            var chkWakeOnly = page.win.down('#chkDwWakeupsOnly');
+            var wakeupsOnly = !!(chkWakeOnly && chkWakeOnly.getValue && chkWakeOnly.getValue());
+            var rawTimeline = res.timeline || [];
+            var timelineRows = [];
+            for (var i = 0; i < rawTimeline.length; i++) {
+                var item = rawTimeline[i];
+                if (wakeupsOnly && !item.wakeup) {
+                    continue;
+                }
+                timelineRows.push({
+                    seq: i,
+                    time: item.time,
+                    devices: item.devices,
+                    processes: item.processes,
+                    wakeup: !!item.wakeup,
+                    clients: item.clients || '',
+                });
+            }
+            var tStore = timelineGrid.getStore();
+            var sortDir = 'DESC';
+            if (tStore.sorters && tStore.sorters.first && tStore.sorters.first()) {
+                sortDir = tStore.sorters.first().direction || 'DESC';
+            }
+            timelineRows.sort(function (a, b) {
+                return sortDir === 'ASC' ? a.seq - b.seq : b.seq - a.seq;
+            });
+            tStore.loadData(timelineRows);
         }
     },
 });

@@ -335,44 +335,133 @@ printf '%s\n' "$PORTS_OUT" | grep -q "8443" || { echo "FAIL: HttpsPort 8443 miss
 printf '%s\n' "$PORTS_OUT" | grep -q "2282" || { echo "FAIL: [Sshd] Port 2282 missing from '$PORTS_OUT'"; exit 1; }
 printf '%s\n' "$PORTS_OUT" | grep -qv "25" || { echo "FAIL: [Mail] Port 25 must not be picked up as SSH port: '$PORTS_OUT'"; exit 1; }
 
-# 10c. Network client snapshot parses /proc/net/tcp & tcp6 (SMB, ADM-Web, SSH, DLNA), skips LISTEN & loopback
+# 10c. Network client snapshot parses /proc/net/tcp & tcp6 (SMB, ADM-Web, SSH, fresh DLNA TIME_WAIT), skips stale TIME_WAIT, LISTEN & loopback
 NET_PROC="$TMP/proc_net"
 mkdir -p "$NET_PROC/net"
-# 192.168.1.250 = FA01A8C0, 192.168.1.110 = 6E01A8C0, 192.168.1.210 = D201A8C0, 127.0.0.1 = 0100007F
-# Ports: 445=01BD, 1801=0709, 2282=08EA, 8200=2008
+# 192.168.1.250 = FA01A8C0, 192.168.1.110 = 6E01A8C0, 192.168.1.210 = D201A8C0, 192.168.1.211 = D301A8C0, 127.0.0.1 = 0100007F
+# Ports: 445=01BD, 1801=0709, 2282=08EA, 8200=2008, 2049=0801
+# TIME_WAIT timer ($6): 03:000016A8 = 5800 cs left (closed 2s ago -> fresh), 03:00000324 = 804 cs left (closed 52s ago -> stale!)
 cat > "$NET_PROC/net/tcp" <<'EOF'
   sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
    0: FA01A8C0:01BD 6E01A8C0:F8DE 01 00000000:00000000 00:00000000 00000000     0        0 100
    1: FA01A8C0:01BD 6E01A8C0:F8DF 01 00000000:00000000 00:00000000 00000000     0        0 101
    2: FA01A8C0:0709 6E01A8C0:C001 01 00000000:00000000 00:00000000 00000000     0        0 102
-   3: FA01A8C0:2008 D201A8C0:D001 06 00000000:00000000 00:00000000 00000000     0        0 103
-   4: 00000000:01BD 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 104
-   5: 0100007F:0709 0100007F:C002 01 00000000:00000000 00:00000000 00000000     0        0 105
+   3: FA01A8C0:2008 D201A8C0:D001 06 00000000:00000000 03:000016A8 00000000     0        0 103
+   4: FA01A8C0:0801 D301A8C0:D002 06 00000000:00000000 03:00000324 00000000     0        0 106
+   5: 00000000:01BD 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 104
+   6: 0100007F:0709 0100007F:C002 01 00000000:00000000 00:00000000 00000000     0        0 105
 EOF
 cat > "$NET_PROC/net/tcp6" <<'EOF'
   sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
    0: 0000000000000000FFFF0000FA01A8C0:08EA 0000000000000000FFFF00006E01A8C0:E001 01 00000000:00000000 00:00000000 00000000     0        0 200
 EOF
-CLIENTS_OUT=$(PROC_ROOT="$NET_PROC" _diskwatch_snap_net_clients "8000,8001,1800,1801" "22,2282")
+CLIENTS_OUT=$(PROC_ROOT="$NET_PROC" _diskwatch_snap_net_clients "8000,8001,1800,1801" "22,2282" "10")
 [ "$CLIENTS_OUT" = "SMB(192.168.1.110), ADM-Web(192.168.1.110), DLNA(192.168.1.210), SSH(192.168.1.110)" ] || {
     echo "FAIL: _diskwatch_snap_net_clients got '$CLIENTS_OUT'"
     exit 1
 }
 
-# 10d. Timeline JSON includes wakeup boolean, clients string, and top-level wakeupCount
+# 10d. Timeline JSON includes wakeup boolean, clients string, top-level wakeupCount, and culprit wakeups sorting
+WK_CULP="$TMP/wk_culprits.tsv"
+: > "$WK_CULP"
+# Background jbd2 has 10 hits & 0 wakeups; smbd has 1 hit & 1 wakeup -> smbd must sort FIRST!
+for _ in 1 2 3 4 5; do
+    _diskwatch_merge_culprit "$WK_CULP" "proc:jbd2/md0-8" "jbd2/md0-8" "" 0 12 0 "16:28:00" "system" 0
+done
+_diskwatch_merge_culprit "$WK_CULP" "proc:smbd" "smbd" "" 4 4 0 "16:27:04" "system" 1
+
 WK_TIME="$TMP/wk_timeline.tsv"
 printf '16:27:04\tmd1(+0K/+4K)\t(kernel/short-lived process)\t1\tSMB(192.168.1.110)\n' > "$WK_TIME"
 printf '16:28:06\tmd0(+0K/+12K)\tlogmand (+0K/+12K)\t0\t\n' >> "$WK_TIME"
 export DISKWATCH_STATUS_FILE="$TMP/wk.status.json"
 _diskwatch_write_status_json "done" "iotop-static" 300 3 300 "2026-12-01 16:25:00" \
-    "$DISC_DIR/base_disks.txt" "[]" 0 16 2 "$SPEC_CULP" "$WK_TIME" "" 1
+    "$DISC_DIR/base_disks.txt" "[]" 0 16 2 "$WK_CULP" "$WK_TIME" "" 1
 jq -e '
     .wakeupCount == 1 and
     .eventCount == 2 and
+    .culprits[0].process == "smbd" and
+    .culprits[0].wakeups == 1 and
+    .culprits[1].process == "jbd2/md0-8" and
+    .culprits[1].wakeups == 0 and
     .timeline[0].wakeup == true and
     .timeline[0].clients == "SMB(192.168.1.110)" and
     .timeline[1].wakeup == false and
     .timeline[1].clients == ""
 ' "$DISKWATCH_STATUS_FILE" >/dev/null || { echo "FAIL: wakeup/clients status JSON invalid: $(cat "$DISKWATCH_STATUS_FILE")"; exit 1; }
+
+# 10e. Mid-spinup wakeup race: periodic hdparm refresh sees standby->active BEFORE block I/O completes, next sample's short-lived I/O gets WAKE + culprit entry
+rm -rf "$PROC_FAKE/4242" "$PROC_FAKE/4243"
+HDPARM_CALL_FILE="$TMP/hdparm_sda_calls"
+TRIGGER_IO_ON_WAKE="$TMP/trigger_io_on_wake"
+echo "0" > "$HDPARM_CALL_FILE"
+: > "$TRIGGER_IO_ON_WAKE"
+
+MOCK_HDPARM_DYN="$TMP/mock_hdparm_dyn"
+cat > "$MOCK_HDPARM_DYN" <<EOF
+#!/bin/sh
+case "\$2" in
+    /dev/sda)
+        n=\$(cat "$HDPARM_CALL_FILE")
+        n=\$((n + 1))
+        echo "\$n" > "$HDPARM_CALL_FILE"
+        if [ "\$n" -le 1 ]; then
+            printf '\n/dev/sda:\n drive state is:  standby(0x0)\n'
+        else
+            if [ "\$n" -eq 2 ] && [ -f "$TRIGGER_IO_ON_WAKE" ]; then
+                cat > "$PROC_FAKE/diskstats" <<DS
+   8       0 sda 101 0 1080 0 200 0 2128 0 0 0 0
+   8       4 sda4 101 0 1080 0 200 0 2128 0 0 0 0
+   8      16 sdb 100 0 1000 0 200 0 2000 0 0 0 0
+   8      20 sdb4 100 0 1000 0 200 0 2000 0 0 0 0
+   9       1 md1 101 0 1080 0 200 0 2128 0 0 0 0
+ 259       0 nvme0n1 500 0 9000 0 500 0 9000 0 0 0 0
+   9       2 md2 500 0 9000 0 500 0 9000 0 0 0 0
+DS
+            fi
+            printf '\n/dev/sda:\n drive state is:  active/idle(0xff)\n'
+        fi
+        ;;
+    /dev/sdb) printf '\n/dev/sdb:\n drive state is:  active/idle(0xff)\n' ;;
+    *) exit 1 ;;
+esac
+EOF
+chmod +x "$MOCK_HDPARM_DYN"
+
+export DISKWATCH_HDPARM_BIN="$MOCK_HDPARM_DYN"
+export DISKWATCH_POWER_REFRESH_SEC=1
+export DISKWATCH_LOCK_DIR="$TMP/dw_race.lock"
+export DISKWATCH_STATUS_FILE="$TMP/dw_race.status.json"
+export DISKWATCH_STATE_DIR="$TMP/dw_race.state"
+
+_diskwatch_worker_loop 3 1 "proc-io" "" "owner_race"
+
+jq -e '
+    .wakeupCount == 1 and
+    .eventCount == 1 and
+    .timeline[0].wakeup == true and
+    .timeline[0].processes == "(kernel/short-lived process)" and
+    .culprits[0].process == "(kernel/short-lived process)" and
+    .culprits[0].wakeups == 1 and
+    .culprits[0].readKB == 8
+' "$DISKWATCH_STATUS_FILE" >/dev/null || { echo "FAIL: mid-spinup wakeup race missed WAKE: $(cat "$DISKWATCH_STATUS_FILE")"; exit 1; }
+
+# 10f. Zero-block-I/O wakeup (SMART / ioctl pass-through): sda wakes up with 0 diskstats delta -> emits (spin-up / SMART ioctl) WAKE event
+echo "0" > "$HDPARM_CALL_FILE"
+rm -f "$TRIGGER_IO_ON_WAKE"
+export DISKWATCH_LOCK_DIR="$TMP/dw_smart.lock"
+export DISKWATCH_STATUS_FILE="$TMP/dw_smart.status.json"
+export DISKWATCH_STATE_DIR="$TMP/dw_smart.state"
+
+_diskwatch_worker_loop 3 1 "proc-io" "" "owner_smart"
+
+jq -e '
+    .wakeupCount == 1 and
+    .eventCount == 1 and
+    .timeline[0].wakeup == true and
+    (.timeline[0].devices | contains("sda(+0K/+0K)")) and
+    (.timeline[0].processes | contains("SMART ioctl")) and
+    (.culprits[0].process | contains("SMART ioctl")) and
+    .culprits[0].wakeups == 1
+' "$DISKWATCH_STATUS_FILE" >/dev/null || { echo "FAIL: zero-block-IO SMART wakeup missed: $(cat "$DISKWATCH_STATUS_FILE")"; exit 1; }
 
 echo "PASS: diskwatch behavioral & CGI tests passed."

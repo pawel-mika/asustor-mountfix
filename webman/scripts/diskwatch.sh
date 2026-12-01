@@ -238,6 +238,23 @@ _diskwatch_standby_disks_from_json() {
 }
 
 ####################################################################
+# Return space-separated disks that were in prev_standby ($1) and
+# are no longer in cur_standby ($2)
+####################################################################
+_diskwatch_woken_disks() {
+    local prev="${1:-}"
+    local cur=" ${2:-} "
+    local d out=""
+    for d in $prev; do
+        case "$cur" in
+            *" $d "*) ;;
+            *) out="${out:+$out }$d" ;;
+        esac
+    done
+    printf '%s\n' "$out"
+}
+
+####################################################################
 # Detect NAS ADM Web & SSH ports once at worker startup (no HDD I/O
 # during idle loop). Prints: web_ports<TAB>ssh_ports
 ####################################################################
@@ -284,6 +301,7 @@ _diskwatch_detect_service_ports() {
 _diskwatch_snap_net_clients() {
     local web_ports="${1:-8000,8001,1800,1801}"
     local ssh_ports="${2:-22}"
+    local interval="${3:-10}"
     local proc_root="${PROC_ROOT:-/proc}"
     local tcp4="$proc_root/net/tcp"
     local tcp6="$proc_root/net/tcp6"
@@ -294,7 +312,7 @@ _diskwatch_snap_net_clients() {
     [ -n "$files" ] || return 0
 
     # shellcheck disable=SC2086
-    awk -v web_csv="$web_ports" -v ssh_csv="$ssh_ports" '
+    awk -v web_csv="$web_ports" -v ssh_csv="$ssh_ports" -v iv="$interval" '
         function hex2dec(h,    i, n, c, d, v) {
             v = 0
             h = toupper(h)
@@ -329,6 +347,11 @@ _diskwatch_snap_net_clients() {
             for (i = 1; i <= n; i++) if (a[i] != "") web[a[i] + 0] = 1
             n = split(ssh_csv, a, ",")
             for (i = 1; i <= n; i++) if (a[i] != "") ssh[a[i] + 0] = 1
+            # Linux TCP_TIMEWAIT_LEN is 60s (6000 USER_HZ centiseconds). Ignore stale TIME_WAIT sockets older than current sample + 4s.
+            max_tw_age = (iv + 0) + 4
+            if (max_tw_age < 6) max_tw_age = 6
+            min_tw_rem = (60 - max_tw_age) * 100
+            if (min_tw_rem < 0) min_tw_rem = 0
             count = 0
         }
         FNR == 1 { next }
@@ -336,6 +359,13 @@ _diskwatch_snap_net_clients() {
             st = toupper($4)
             # 01 = ESTABLISHED, 06 = TIME_WAIT
             if (st != "01" && st != "06") next
+            if (st == "06") {
+                split($6, tm, ":")
+                if (tm[1] == "03" && tm[2] != "") {
+                    rem_cs = hex2dec(tm[2])
+                    if (rem_cs >= 0 && rem_cs < min_tw_rem) next
+                }
+            }
             split($2, loc, ":")
             split($3, rem, ":")
             if (loc[2] == "" || rem[1] == "") next
@@ -688,7 +718,7 @@ _diskwatch_write_status_json() {
     # Culprits JSON array (built in awk -F'\t' so empty appName fields \t\t NEVER shift columns!)
     culprits_json="[]"
     if [ -s "$culprits_file" ]; then
-        sort -t "$(printf '\t')" -k4,4nr -k6,6nr -k5,5nr "$culprits_file" | head -n 50 > "$tmp_file.culp"
+        sort -t "$(printf '\t')" -k10,10nr -k4,4nr -k6,6nr -k5,5nr "$culprits_file" | head -n 50 > "$tmp_file.culp"
         culprits_json=$(awk -F'\t' '
             function esc(s,    out, i, n, c) {
                 out = ""
@@ -708,8 +738,8 @@ _diskwatch_write_status_json() {
                 if (!first) printf ","
                 first = 0
                 rs = ($9 != "" ? $9 : "system")
-                printf "{\"key\":\"%s\",\"process\":\"%s\",\"appName\":\"%s\",\"hits\":%d,\"readKB\":%d,\"writeKB\":%d,\"dState\":%d,\"lastSeen\":\"%s\",\"relocationStatus\":\"%s\"}",
-                    esc($1), esc($2), esc($3), ($4 + 0), ($5 + 0), ($6 + 0), ($7 + 0), esc($8), esc(rs)
+                printf "{\"key\":\"%s\",\"process\":\"%s\",\"appName\":\"%s\",\"wakeups\":%d,\"hits\":%d,\"readKB\":%d,\"writeKB\":%d,\"dState\":%d,\"lastSeen\":\"%s\",\"relocationStatus\":\"%s\"}",
+                    esc($1), esc($2), esc($3), ($10 + 0), ($4 + 0), ($5 + 0), ($6 + 0), ($7 + 0), esc($8), esc(rs)
             }
             END { printf "]" }
         ' "$tmp_file.culp")
@@ -803,7 +833,7 @@ release_diskwatch_lock() {
 
 ####################################################################
 # Merge one sample's attributed culprits into culprits.tsv
-# culprits.tsv: key<TAB>proc<TAB>app<TAB>hits<TAB>rkb<TAB>wkb<TAB>dstate<TAB>last_seen<TAB>rstatus
+# culprits.tsv: key<TAB>proc<TAB>app<TAB>hits<TAB>rkb<TAB>wkb<TAB>dstate<TAB>last_seen<TAB>rstatus<TAB>wakeups
 ####################################################################
 _diskwatch_merge_culprit() {
     local culprits_file="$1"
@@ -815,11 +845,12 @@ _diskwatch_merge_culprit() {
     local dstate="$7"
     local ts="$8"
     local rstatus="$9"
+    local wk_inc="${10:-0}"
     local tmp="$culprits_file.tmp.$$"
 
     # Pass strings via ENVIRON (not awk -v) so backslashes are never interpreted as escapes
     DW_K="$key" DW_PR="$proc" DW_AP="$app" DW_R="$rkb" DW_W="$wkb" \
-    DW_D="$dstate" DW_T="$ts" DW_RS="$rstatus" \
+    DW_D="$dstate" DW_T="$ts" DW_RS="$rstatus" DW_WK="$wk_inc" \
     awk -F'\t' -v OFS='\t' '
         BEGIN {
             k = ENVIRON["DW_K"]
@@ -830,6 +861,7 @@ _diskwatch_merge_culprit() {
             d = ENVIRON["DW_D"] + 0
             t = ENVIRON["DW_T"]
             rs = ENVIRON["DW_RS"]
+            wk = ENVIRON["DW_WK"] + 0
             gsub(/[\t\r\n]/, " ", k)
             gsub(/[\t\r\n]/, " ", pr)
             gsub(/[\t\r\n]/, " ", ap)
@@ -842,12 +874,13 @@ _diskwatch_merge_culprit() {
             $7 = ($7 + 0) + d
             $8 = t
             if (rs == "hdd_relocatable" || $9 == "") $9 = rs
+            $10 = ($10 + 0) + wk
             found = 1
         }
         { print }
         END {
             if (!found) {
-                print k, pr, ap, 1, r, w, d, t, rs
+                print k, pr, ap, 1, r, w, d, t, rs, wk
             }
         }
     ' "$culprits_file" > "$tmp" && mv "$tmp" "$culprits_file"
@@ -881,6 +914,8 @@ _diskwatch_worker_loop() {
     local stopped_by_signal=0
     local my_pid="$$"
     local prev_standby_disks="" cur_standby_disks="" svc_ports web_ports ssh_ports
+    local power_refresh="${DISKWATCH_POWER_REFRESH_SEC:-60}"
+    local pending_wakeup=0 pending_woken_disks="" pending_wakeup_clients="" pending_wakeup_ts="" woken_now=""
 
     mkdir -p "$state_dir"
     rm -f "$state_dir/stop.req"
@@ -1002,7 +1037,25 @@ _diskwatch_worker_loop() {
             event_count=$((event_count + 1))
 
             local ts_hms event_procs="" pid comm rkb wkb dstate attr hdd_hit app_name rstatus key label
+            local is_wakeup=0 net_clients=""
             ts_hms=$(date '+%H:%M:%S')
+
+            # Detect standby -> active transition BEFORE merging culprits so culprit wakeups are recorded
+            if [ "$pending_wakeup" -eq 1 ]; then
+                is_wakeup=1
+                pending_wakeup=0
+            fi
+            if [ -n "$prev_standby_disks" ]; then
+                power_json=$(get_hdd_power_states_json "$base_file")
+                cur_standby_disks=$(_diskwatch_standby_disks_from_json "$power_json")
+                last_power_ts=$(date +%s)
+                woken_now=$(_diskwatch_woken_disks "$prev_standby_disks" "$cur_standby_disks")
+                prev_standby_disks="$cur_standby_disks"
+                [ -n "$woken_now" ] && is_wakeup=1
+            fi
+            if [ "$is_wakeup" -eq 1 ]; then
+                wakeup_count=$((wakeup_count + 1))
+            fi
 
             while IFS="$(printf '\t')" read -r pid comm rkb wkb dstate; do
                 [ -n "$pid" ] || continue
@@ -1028,7 +1081,7 @@ _diskwatch_worker_loop() {
                 fi
 
                 _diskwatch_merge_culprit "$culprits_file" "$key" "$comm" "$app_name" \
-                    "$rkb" "$wkb" "$dstate" "$ts_hms" "$rstatus"
+                    "$rkb" "$wkb" "$dstate" "$ts_hms" "$rstatus" "$is_wakeup"
 
                 if [ -n "$event_procs" ]; then
                     event_procs="$event_procs, ${label} (+${rkb}K/+${wkb}K)"
@@ -1037,33 +1090,46 @@ _diskwatch_worker_loop() {
                 fi
             done < "$sample_io"
 
-            [ -n "$event_procs" ] || event_procs="(kernel/short-lived process)"
-
-            # Detect standby -> active transition (hdparm -C never wakes sleeping drives)
-            local is_wakeup=0 woke_disk="" net_clients=""
-            if [ -n "$prev_standby_disks" ]; then
-                power_json=$(get_hdd_power_states_json "$base_file")
-                cur_standby_disks=$(_diskwatch_standby_disks_from_json "$power_json")
-                last_power_ts=$(date +%s)
-                for woke_disk in $prev_standby_disks; do
-                    case " $cur_standby_disks " in
-                        *" $woke_disk "*) ;;
-                        *) is_wakeup=1; break ;;
-                    esac
-                done
-                prev_standby_disks="$cur_standby_disks"
-                if [ "$is_wakeup" -eq 1 ]; then
-                    wakeup_count=$((wakeup_count + 1))
-                fi
+            if [ -z "$event_procs" ]; then
+                event_procs="(kernel/short-lived process)"
+                _diskwatch_merge_culprit "$culprits_file" "proc:(kernel/short-lived process)" \
+                    "(kernel/short-lived process)" "" "$sample_base_rkb" "$sample_base_wkb" \
+                    "0" "$ts_hms" "system" "$is_wakeup"
             fi
 
-            net_clients=$(_diskwatch_snap_net_clients "$web_ports" "$ssh_ports")
+            net_clients=$(_diskwatch_snap_net_clients "$web_ports" "$ssh_ports" "$interval")
+            if [ -z "$net_clients" ] && [ -n "$pending_wakeup_clients" ]; then
+                net_clients="$pending_wakeup_clients"
+            fi
+            pending_woken_disks=""
+            pending_wakeup_clients=""
+            pending_wakeup_ts=""
+
             printf '%s\t%s\t%s\t%d\t%s\n' "$ts_hms" "$ds_delta_summary" "$event_procs" "$is_wakeup" "$net_clients" >> "$timeline_file"
 
             # Cap timeline to DISKWATCH_MAX_TIMELINE entries
             if [ "$(wc -l < "$timeline_file")" -gt "$DISKWATCH_MAX_TIMELINE" ]; then
                 tail -n "$DISKWATCH_MAX_TIMELINE" "$timeline_file" > "$timeline_file.tmp" && mv "$timeline_file.tmp" "$timeline_file"
             fi
+        elif [ "$pending_wakeup" -eq 1 ]; then
+            # Previous power refresh caught spin-up, and no block I/O completed on the follow-up sample -> SMART / ioctl wakeup
+            local zero_devs="" wd
+            for wd in $pending_woken_disks; do
+                zero_devs="${zero_devs:+$zero_devs }${wd}(+0K/+0K)"
+            done
+            [ -n "$zero_devs" ] || zero_devs="hdd(+0K/+0K)"
+            event_count=$((event_count + 1))
+            wakeup_count=$((wakeup_count + 1))
+            _diskwatch_merge_culprit "$culprits_file" "proc:(spin-up / SMART ioctl)" \
+                "(spin-up / SMART ioctl)" "" 0 0 0 "$pending_wakeup_ts" "system" 1
+            printf '%s\t%s\t%s\t1\t%s\n' "$pending_wakeup_ts" "$zero_devs" "(spin-up / SMART ioctl, 0 block I/O)" "$pending_wakeup_clients" >> "$timeline_file"
+            if [ "$(wc -l < "$timeline_file")" -gt "$DISKWATCH_MAX_TIMELINE" ]; then
+                tail -n "$DISKWATCH_MAX_TIMELINE" "$timeline_file" > "$timeline_file.tmp" && mv "$timeline_file.tmp" "$timeline_file"
+            fi
+            pending_wakeup=0
+            pending_woken_disks=""
+            pending_wakeup_clients=""
+            pending_wakeup_ts=""
         fi
 
         mv "$cur_ds" "$prev_ds"
@@ -1072,17 +1138,40 @@ _diskwatch_worker_loop() {
         elapsed=$((now_ts - start_ts))
         [ "$elapsed" -gt "$duration" ] && elapsed="$duration"
 
-        # Refresh HDD standby/active state every ~60s on long runs (hdparm -C never wakes sleeping drives)
-        if [ $((now_ts - last_power_ts)) -ge 60 ]; then
+        # Refresh HDD standby/active state periodically (hdparm -C never wakes sleeping drives).
+        # Never clobber standby->active transitions that occur mid-spinup before sectors complete!
+        if [ $((now_ts - last_power_ts)) -ge "$power_refresh" ]; then
             power_json=$(get_hdd_power_states_json "$base_file")
-            prev_standby_disks=$(_diskwatch_standby_disks_from_json "$power_json")
+            cur_standby_disks=$(_diskwatch_standby_disks_from_json "$power_json")
             last_power_ts="$now_ts"
+            woken_now=$(_diskwatch_woken_disks "$prev_standby_disks" "$cur_standby_disks")
+            prev_standby_disks="$cur_standby_disks"
+            if [ -n "$woken_now" ]; then
+                pending_wakeup=1
+                pending_woken_disks="${pending_woken_disks:+$pending_woken_disks }$woken_now"
+                pending_wakeup_clients=$(_diskwatch_snap_net_clients "$web_ports" "$ssh_ports" "$interval")
+                pending_wakeup_ts=$(date '+%H:%M:%S')
+            fi
         fi
 
         _diskwatch_write_status_json "running" "$collector_name" "$duration" "$interval" "$elapsed" \
             "$started_at" "$base_file" "$power_json" "$total_rkb" "$total_wkb" "$event_count" \
             "$culprits_file" "$timeline_file" "" "$wakeup_count"
     done
+
+    # Flush any unconsumed pending wakeup if capture ended right after spin-up detection
+    if [ "$pending_wakeup" -eq 1 ]; then
+        local end_zero_devs="" ewd
+        for ewd in $pending_woken_disks; do
+            end_zero_devs="${end_zero_devs:+$end_zero_devs }${ewd}(+0K/+0K)"
+        done
+        [ -n "$end_zero_devs" ] || end_zero_devs="hdd(+0K/+0K)"
+        event_count=$((event_count + 1))
+        wakeup_count=$((wakeup_count + 1))
+        _diskwatch_merge_culprit "$culprits_file" "proc:(spin-up / SMART ioctl)" \
+            "(spin-up / SMART ioctl)" "" 0 0 0 "$pending_wakeup_ts" "system" 1
+        printf '%s\t%s\t%s\t1\t%s\n' "$pending_wakeup_ts" "$end_zero_devs" "(spin-up / SMART ioctl, 0 block I/O)" "$pending_wakeup_clients" >> "$timeline_file"
+    fi
 
     now_ts=$(date +%s)
     elapsed=$((now_ts - start_ts))

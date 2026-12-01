@@ -891,11 +891,61 @@ const toolbarItems = panelCfg.items[0].items[0].items;
 const exportBtn = toolbarItems.find((it) => it.itemId === 'btnDwExport');
 assert(exportBtn && exportBtn.width === undefined && exportBtn.minWidth >= 96, 'Export menu button must auto-size with minWidth >= 96');
 
+const culpritsGridCfg = panelCfg.items[1].items[0];
+const wakeupsCol = culpritsGridCfg.columns.find((c) => c.dataIndex === 'wakeups');
+assert(wakeupsCol, 'Summary grid must include Wakeups column');
+assert(wakeupsCol.renderer(2).includes('#d97706'), 'Non-zero Wakeups must render highlighted');
+
 const timelineGridCfg = panelCfg.items[1].items[1];
+const timeCol = timelineGridCfg.columns[0];
 const devCol = timelineGridCfg.columns.find((c) => c.dataIndex === 'devices');
 const procCol = timelineGridCfg.columns.find((c) => c.dataIndex === 'processes');
+assert.strictEqual(timeCol.dataIndex, 'seq', 'Timeline Time column must sort by monotonic seq across midnight');
+assert.strictEqual(timeCol.sortable, true, 'Timeline Time column must be sortable');
 assert.strictEqual(devCol.flex, 1, 'Timeline HDD Devices column must use flex: 1 (50%)');
+assert.strictEqual(devCol.sortable, false, 'Timeline HDD Devices column must disable alphabetical sorting');
 assert.strictEqual(procCol.flex, 1, 'Timeline Active Processes column must use flex: 1 (50%)');
+assert.strictEqual(procCol.sortable, false, 'Timeline Active Processes column must disable alphabetical sorting');
+
+const renderedProc = procCol.renderer('jbd2/md0-8 (+0K/+12K)', {}, { get: (k) => (k === 'clients' ? 'DLNA(192.168.1.210)' : '') });
+assert(renderedProc.includes('(net: DLNA(192.168.1.210))') && renderedProc.includes('#6b7280'), 'Clients must render as muted (net: ...) context');
+
+assert(dwProto.formatDwDevicesHtml('sda(+0K/+0K)').includes('spin-up (0K)'), 'Zero-block-IO wakeup must render spin-up (0K)');
+
+// Verify newest-first across midnight + Wakeups-only filtering in applyDiskwatchStatus
+let wakeOnlyFlag = false;
+const filterPage = makeDwPage();
+const origDown = filterPage.win.down;
+filterPage.win.down = (sel) => {
+    if (sel === '#chkDwWakeupsOnly') return { getValue: () => wakeOnlyFlag };
+    return origDown(sel);
+};
+const sampleRes = {
+    state: 'done',
+    collector: 'iotop-static',
+    duration: 21600,
+    interval: 10,
+    elapsed: 21600,
+    hddPower: [],
+    hddReadKB: 12,
+    hddWriteKB: 16,
+    wakeupCount: 1,
+    eventCount: 2,
+    culprits: [],
+    timeline: [
+        { time: '23:58:10', devices: 'md1(+4K/+0K)', processes: '(kernel/short-lived process)', wakeup: true, clients: 'SMB(192.168.1.110)' },
+        { time: '00:04:20', devices: 'md0(+0K/+12K)', processes: 'jbd2/md0-8 (+0K/+12K)', wakeup: false, clients: '' },
+    ],
+};
+filterPage.applyDiskwatchStatus(sampleRes);
+assert.strictEqual(dwUiState.timeline.length, 2, 'Unfiltered timeline must show all events');
+assert.strictEqual(dwUiState.timeline[0].time, '00:04:20', 'Newest post-midnight event must appear first by default (seq DESC)');
+assert.strictEqual(dwUiState.timeline[1].time, '23:58:10', 'Older pre-midnight event must appear second');
+
+wakeOnlyFlag = true;
+filterPage.applyDiskwatchStatus(sampleRes);
+assert.strictEqual(dwUiState.timeline.length, 1, 'Wakeups-only filter must keep only wakeup=true events');
+assert.strictEqual(dwUiState.timeline[0].time, '23:58:10');
 
 const meta = {};
 const renderedDevs = dwProto.formatDwDevicesHtml(
