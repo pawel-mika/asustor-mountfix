@@ -1,0 +1,81 @@
+name: Build & Release APK
+
+on:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    # Defense-in-depth against infinite bump loops (GITHUB_TOKEN pushes also do not re-trigger workflows)
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.actor != 'github-actions[bot]' && !contains(github.event.head_commit.message, '[skip ci]'))
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run test suite
+        run: bash tests/run_all.sh
+
+      - name: Bump version and build APK
+        id: build
+        run: |
+          set -euo pipefail
+          bash ./build.sh --bump
+
+          PKG_NAME=$(jq -r '.general.package' CONTROL/config.json)
+          VERSION=$(jq -r '.general.version' CONTROL/config.json)
+          PKG_ARCH=$(jq -r '.general.architecture' CONTROL/config.json)
+          APK_FILE="out/${PKG_NAME}_${VERSION}_${PKG_ARCH}.apk"
+
+          if [ ! -f "$APK_FILE" ]; then
+            echo "Expected APK not found: $APK_FILE" >&2
+            exit 1
+          fi
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "apk_file=${APK_FILE}" >> "$GITHUB_OUTPUT"
+
+      - name: Commit and push version bump
+        id: push
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.build.outputs.tag }}"
+          VERSION="${{ steps.build.outputs.version }}"
+
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "Tag ${TAG} already exists; refusing to overwrite." >&2
+            exit 1
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add CONTROL/config.json
+          git commit -m "chore(release): bump version to ${VERSION} [skip ci]"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release create "${{ steps.build.outputs.tag }}" "${{ steps.build.outputs.apk_file }}" \
+            --target "${{ steps.push.outputs.sha }}" \
+            --title "MountFix ${{ steps.build.outputs.tag }}" \
+            --generate-notes
