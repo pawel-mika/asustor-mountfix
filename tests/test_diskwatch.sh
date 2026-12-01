@@ -2,7 +2,8 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-TMP=$(mktemp -d)
+# Use /var/tmp so fake volume paths don't live under /tmp (which diskwatch ignores as tmpfs)
+TMP=$(mktemp -d /var/tmp/mountfix_diskwatch.XXXXXX)
 trap 'rm -rf "$TMP"' EXIT
 
 export MOUNTFIX_LIB_SH="$REPO_ROOT/CONTROL/lib.sh"
