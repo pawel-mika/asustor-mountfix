@@ -1677,7 +1677,7 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
                                     xtype: 'button',
                                     itemId: 'btnDwExport',
                                     text: 'Export',
-                                    width: 78,
+                                    minWidth: 96,
                                     disabled: true,
                                     margin: '0 10 0 0',
                                     menu: [
@@ -1861,7 +1861,7 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
                                 {
                                     text: 'HDD Devices (+R/+W)',
                                     dataIndex: 'devices',
-                                    flex: 4,
+                                    flex: 1,
                                     menuDisabled: true,
                                     renderer: function (v, meta) {
                                         return fn.formatDwDevicesHtml(v, meta);

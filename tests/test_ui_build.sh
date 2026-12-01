@@ -881,11 +881,21 @@ assert.strictEqual(applyDisabled, false, 'loadConfig success must re-enable #btn
 
 sandbox.AS.ARC.ajax = origAjaxTwoTier;
 
-// Test: HDD Monitor v2 UI helpers (formatDwDevicesHtml, escapeCsvField, 80% window width, Timeline 80/20 flex)
+// Test: HDD Monitor v2 UI helpers (formatDwDevicesHtml, escapeCsvField, 80% window width, Timeline 50/50 flex)
 assert.strictEqual(typeof dwProto.formatDwDevicesHtml, 'function', 'formatDwDevicesHtml must exist');
 assert.strictEqual(typeof dwProto.escapeCsvField, 'function', 'escapeCsvField must exist');
 assert.strictEqual(typeof dwProto.exportDiskwatch, 'function', 'exportDiskwatch must exist');
 assert.strictEqual(typeof dwProto.showTimelineEventDetails, 'function', 'showTimelineEventDetails must exist');
+
+const toolbarItems = panelCfg.items[0].items[0].items;
+const exportBtn = toolbarItems.find((it) => it.itemId === 'btnDwExport');
+assert(exportBtn && exportBtn.width === undefined && exportBtn.minWidth >= 96, 'Export menu button must auto-size with minWidth >= 96');
+
+const timelineGridCfg = panelCfg.items[1].items[1];
+const devCol = timelineGridCfg.columns.find((c) => c.dataIndex === 'devices');
+const procCol = timelineGridCfg.columns.find((c) => c.dataIndex === 'processes');
+assert.strictEqual(devCol.flex, 1, 'Timeline HDD Devices column must use flex: 1 (50%)');
+assert.strictEqual(procCol.flex, 1, 'Timeline Active Processes column must use flex: 1 (50%)');
 
 const meta = {};
 const renderedDevs = dwProto.formatDwDevicesHtml(
@@ -904,10 +914,9 @@ assert.strictEqual(dwProto.escapeCsvField('say "hi"'), '"say ""hi"""');
 EOF
 fi
 
-# Static checks for 80% desktop width, Timeline 80/20 flex, and Export button
+# Static checks for 80% desktop width and Export button
 grep -q "Math.floor(vw \* 0.8)" "webman/mf_core.js" || { echo "FAIL: mf_core.js must use 80% viewport width"; exit 1; }
 grep -q "itemId: 'btnDwExport'" "webman/mf_diskwatch.js" || { echo "FAIL: mf_diskwatch.js must define #btnDwExport"; exit 1; }
-grep -q "flex: 4" "webman/mf_diskwatch.js" || { echo "FAIL: mf_diskwatch.js Timeline HDD Devices column must use flex: 4"; exit 1; }
 
 echo "PASS: UI build verification passed."
 
