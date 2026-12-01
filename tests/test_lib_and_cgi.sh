@@ -1072,7 +1072,9 @@ done
 (
     # shellcheck disable=SC1091
     . "$REPO_ROOT/CONTROL/lib.sh"
-    if PATH="$BROKEN_BIN_DIR:$SAFE_TOOLS_DIR" find_jq >/dev/null 2>&1; then
+    PATH="$BROKEN_BIN_DIR:$SAFE_TOOLS_DIR"
+    hash -r
+    if find_jq >/dev/null 2>&1; then
         fail "find_jq must reject a +x jq binary that fails to execute"
     fi
 )
