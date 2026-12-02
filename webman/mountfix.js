@@ -1771,11 +1771,14 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
                     xtype: 'fieldset',
                     title: 'HDD Activity Capture (Read-Only, tmpfs)',
                     collapsible: false,
-                    layout: 'anchor',
+                    height: 98,
+                    layout: {
+                        type: 'vbox',
+                        align: 'stretch',
+                    },
                     items: [
                         {
                             xtype: 'container',
-                            anchor: '100%',
                             height: 32,
                             layout: {
                                 type: 'hbox',
@@ -1786,8 +1789,8 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
                                     xtype: 'combo',
                                     itemId: 'dwDuration',
                                     fieldLabel: 'Duration',
-                                    labelWidth: 52,
-                                    width: 185,
+                                    labelWidth: 62,
+                                    width: 198,
                                     store: durationStore,
                                     queryMode: 'local',
                                     displayField: 'label',
@@ -1801,8 +1804,8 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
                                     xtype: 'combo',
                                     itemId: 'dwCollector',
                                     fieldLabel: 'Collector',
-                                    labelWidth: 54,
-                                    width: 195,
+                                    labelWidth: 64,
+                                    width: 208,
                                     store: collectorStore,
                                     queryMode: 'local',
                                     displayField: 'label',
@@ -1892,7 +1895,6 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
                         },
                         {
                             xtype: 'container',
-                            anchor: '100%',
                             height: 24,
                             margin: '6 0 0 0',
                             layout: {
