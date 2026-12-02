@@ -992,6 +992,39 @@ assert(detailHtml.includes('RAID Arrays:') && detailHtml.includes('Physical Disk
 assert(detailHtml.includes('md0 (ADM system) · W 112K'), 'Timeline Event Details must render md0 system badge with compact delta');
 assert(detailHtml.includes('W 76K'), 'Timeline Event Details must render compact process R/W delta');
 assert(detailHtml.includes('Raw diskstats:'), 'Timeline Event Details must keep copyable raw diskstats footer');
+
+// Test: Completed status displays HH:MM–HH:MM capture window and Timeline tab title indicates truncation
+let capturedProgress = '';
+let capturedTimelineTitle = '';
+const truncPage = Object.assign(Object.create(dwProto), {
+    win: {
+        isDestroyed: false,
+        down: (sel) => {
+            if (sel === '#dwProgressText') return { update: (h) => { capturedProgress = h; } };
+            if (sel === '#dwTimelineGrid') {
+                return {
+                    getStore: () => ({ loadData: () => {} }),
+                    setTitle: (t) => { capturedTimelineTitle = t; },
+                };
+            }
+            return null;
+        },
+    },
+});
+dwProto.applyDiskwatchStatus.call(truncPage, {
+    state: 'done',
+    duration: 21600,
+    elapsed: 21600,
+    startedAt: '2026-12-01 20:01:59',
+    updatedAt: '2026-12-02 02:01:59',
+    eventCount: 471,
+    timeline: [
+        { time: '20:49:23', devices: 'md0(+0K/+4K)', processes: 'jbd2/md0-8 (+0K/+4K)', wakeup: false, clients: '' },
+        { time: '00:41:19', devices: 'md0(+0K/+45K)', processes: '(kernel/short-lived process)', wakeup: false, clients: '' },
+    ],
+});
+assert(capturedProgress.includes('20:01\u201302:01'), 'Completed status must display capture HH:MM–HH:MM window');
+assert.strictEqual(capturedTimelineTitle, 'Timeline (last 2 of 471)', 'Timeline tab title must indicate truncation when eventCount > timeline.length');
 EOF
 fi
 

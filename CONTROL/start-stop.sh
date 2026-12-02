@@ -185,8 +185,26 @@ do_start() {
     done
 }
 
+stop_diskwatch_if_running() {
+    local lock_dir="${DISKWATCH_LOCK_DIR:-/tmp/mountfix_diskwatch.lock}"
+    local dw_script=""
+    [ -d "$lock_dir" ] || return 0
+    if [ -n "${MOUNTFIX_DISKWATCH_SH:-}" ] && [ -f "$MOUNTFIX_DISKWATCH_SH" ]; then
+        dw_script="$MOUNTFIX_DISKWATCH_SH"
+    elif [ -f "$(dirname "$0")/../webman/scripts/diskwatch.sh" ]; then
+        dw_script="$(dirname "$0")/../webman/scripts/diskwatch.sh"
+    elif [ -f "/usr/local/AppCentral/MountFix/webman/scripts/diskwatch.sh" ]; then
+        dw_script="/usr/local/AppCentral/MountFix/webman/scripts/diskwatch.sh"
+    fi
+    if [ -n "$dw_script" ]; then
+        log_msg "Stopping active HDD Monitor worker..."
+        ( . "$dw_script" && stop_diskwatch >/dev/null 2>&1 ) || true
+    fi
+}
+
 do_stop() {
     local entries deadline src tgt busy desc
+    stop_diskwatch_if_running
     entries=$(collect_stop_entries)
     if [ -z "$entries" ]; then
         log_msg "No mounts to stop."

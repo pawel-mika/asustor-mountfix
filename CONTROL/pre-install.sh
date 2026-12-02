@@ -30,6 +30,14 @@ case "$APKG_PKG_STATUS" in
 		ensure_required_tools || exit 1
 		;;
 	upgrade)
+		# Stop any running HDD Monitor worker so old shell code does not outlive the upgrade
+		if [ -d "${DISKWATCH_LOCK_DIR:-/tmp/mountfix_diskwatch.lock}" ]; then
+			dw_script="${MOUNTFIX_DISKWATCH_SH:-$APKG_PKG_DIR/webman/scripts/diskwatch.sh}"
+			[ -f "$dw_script" ] || dw_script="/usr/local/AppCentral/MountFix/webman/scripts/diskwatch.sh"
+			if [ -f "$dw_script" ]; then
+				( . "$dw_script" && stop_diskwatch >/dev/null 2>&1 ) || true
+			fi
+		fi
 		# Backup current config
 		if [ -d "$APKG_PKG_DIR/etc" ]; then
 			cp -raf "$APKG_PKG_DIR/etc" "$APKG_TEMP_DIR"

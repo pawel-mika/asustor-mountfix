@@ -173,4 +173,47 @@ DIR_VOL1="$VOL1_FAKE" MF_CONFIG_DIR="$CFG_DIR" CONFIG_FILE="$CFG_DIR/mountfix.co
 jq -e '.enableSysctlTuning == true and (.selectedApps | length == 0)' "$CFG_DIR/mountfix.conf" >/dev/null \
     || fail "update_mountfix_app_config must preserve enableSysctlTuning"
 
+# 10. start-stop.sh stop and pre-install.sh upgrade stop an active diskwatch worker cleanly
+echo "Test 9: start-stop.sh stop and pre-install.sh upgrade stop active diskwatch worker..."
+for mode in stop upgrade; do
+    DW_LOCK="$TMP_DIR/dw_${mode}.lock"
+    DW_STATE="$TMP_DIR/dw_${mode}.state"
+    DW_STATUS="$TMP_DIR/dw_${mode}.status.json"
+    mkdir -p "$DW_LOCK" "$DW_STATE"
+    sleep 30 &
+    FAKE_WPID=$!
+    printf '%s\n' "$FAKE_WPID" > "$DW_LOCK/pid"
+    printf '{"state":"running","elapsed":10,"duration":60}\n' > "$DW_STATUS"
+
+    if [ "$mode" = "stop" ]; then
+        MOUNTFIX_LIB_SH="$REPO_ROOT/CONTROL/lib.sh" \
+        MOUNTFIX_DISKWATCH_SH="$REPO_ROOT/webman/scripts/diskwatch.sh" \
+        DISKWATCH_LOCK_DIR="$DW_LOCK" \
+        DISKWATCH_STATE_DIR="$DW_STATE" \
+        DISKWATCH_STATUS_FILE="$DW_STATUS" \
+        CONFIG_FILE="$CFG_DIR/mountfix.conf" \
+        MOUNTS_LIST_FILE="$CFG_DIR/mounts.list" \
+        PROC_MOUNTS="$FAKE_MOUNTS_CLEAN" \
+        MOUNTFIX_LOG_FILE="$START_LOG" \
+        ADM_SYSLOG_BIN=/nonexistent \
+            /bin/sh "$REPO_ROOT/CONTROL/start-stop.sh" stop >/dev/null
+    else
+        PKG_DIR="$TMP_DIR/pkg_${mode}"
+        PKG_TMP="$TMP_DIR/pkgtmp_${mode}"
+        mkdir -p "$PKG_DIR/etc" "$PKG_TMP"
+        APKG_PKG_STATUS=upgrade \
+        APKG_PKG_DIR="$PKG_DIR" \
+        APKG_TEMP_DIR="$PKG_TMP" \
+        MOUNTFIX_DISKWATCH_SH="$REPO_ROOT/webman/scripts/diskwatch.sh" \
+        DISKWATCH_LOCK_DIR="$DW_LOCK" \
+        DISKWATCH_STATE_DIR="$DW_STATE" \
+        DISKWATCH_STATUS_FILE="$DW_STATUS" \
+            /bin/sh "$REPO_ROOT/CONTROL/pre-install.sh" >/dev/null
+    fi
+
+    ! kill -0 "$FAKE_WPID" 2>/dev/null || fail "$mode must terminate active diskwatch worker"
+    [ ! -d "$DW_LOCK" ] || fail "$mode must remove diskwatch lock dir"
+    jq -e '.state == "stopped"' "$DW_STATUS" >/dev/null || fail "$mode must mark running diskwatch status as stopped"
+done
+
 echo "PASS: Lifecycle hook tests passed."

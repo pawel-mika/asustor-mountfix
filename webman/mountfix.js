@@ -1759,6 +1759,7 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
             xtype: 'panel',
             itemId: 'diskwatchPanel',
             title: 'HDD Monitor',
+            cls: 'as-page-panel',
             border: false,
             layout: {
                 type: 'vbox',
@@ -1773,7 +1774,7 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
                     layout: 'anchor',
                     items: [
                         {
-                            xtype: 'fieldcontainer',
+                            xtype: 'container',
                             anchor: '100%',
                             height: 32,
                             layout: {
@@ -1883,15 +1884,16 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
                                     itemId: 'dwCollectorBadge',
                                     width: 125,
                                     height: 22,
-                                    style: 'font-size: 11px; line-height: 18px; color: #4b5563; background: #f3f4f6; border: 1px solid #d1d5db; border-radius: 3px; padding: 1px 6px; margin-left: 6px; white-space: nowrap; text-align: center;',
+                                    margin: '0 0 0 6',
+                                    style: 'font-size: 11px; line-height: 18px; color: #4b5563; background: #f3f4f6; border: 1px solid #d1d5db; border-radius: 3px; padding: 1px 6px; white-space: nowrap; text-align: center;',
                                     html: 'active: —',
                                 },
                             ],
                         },
                         {
-                            xtype: 'fieldcontainer',
+                            xtype: 'container',
                             anchor: '100%',
-                            height: 22,
+                            height: 24,
                             margin: '6 0 0 0',
                             layout: {
                                 type: 'hbox',
@@ -1910,6 +1912,7 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
                                     xtype: 'checkbox',
                                     itemId: 'chkDwWakeupsOnly',
                                     boxLabel: 'Wakeups only (Timeline)',
+                                    hideLabel: true,
                                     submitValue: false,
                                     checked: false,
                                     margin: '0 0 0 12',
@@ -2269,6 +2272,9 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
         if (progressEl) {
             var stateLabel = 'Idle';
             var useHours = (parseInt(res.duration, 10) || 0) >= 3600;
+            var startHm = res.startedAt && String(res.startedAt).length >= 16 ? String(res.startedAt).slice(11, 16) : '';
+            var endHm = res.updatedAt && String(res.updatedAt).length >= 16 ? String(res.updatedAt).slice(11, 16) : '';
+            var spanSuffix = startHm && endHm ? ' \u00b7 ' + Ext.String.htmlEncode(startHm + '\u2013' + endHm) : '';
             if (running) {
                 stateLabel =
                     '<span style="color:#007dff; font-weight:bold;">Recording</span> ' +
@@ -2284,6 +2290,7 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
                     page.formatDwSeconds(res.elapsed, useHours) +
                     ' / ' +
                     page.formatDwSeconds(res.duration, useHours) +
+                    spanSuffix +
                     ')';
             } else if (res.state === 'stopped') {
                 stateLabel =
@@ -2291,6 +2298,7 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
                     page.formatDwSeconds(res.elapsed, useHours) +
                     ' / ' +
                     page.formatDwSeconds(res.duration, useHours) +
+                    spanSuffix +
                     ')';
             } else if (res.state === 'error') {
                 stateLabel = '<span style="color:#cc0000; font-weight:bold;">Error:</span> ' + Ext.String.htmlEncode(res.error || '');
@@ -2366,6 +2374,14 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
                 return sortDir === 'ASC' ? a.seq - b.seq : b.seq - a.seq;
             });
             tStore.loadData(timelineRows);
+            if (timelineGrid.setTitle) {
+                var totalEvents = parseInt(res.eventCount, 10) || 0;
+                timelineGrid.setTitle(
+                    rawTimeline.length > 0 && totalEvents > rawTimeline.length
+                        ? 'Timeline (last ' + rawTimeline.length + ' of ' + totalEvents + ')'
+                        : 'Timeline',
+                );
+            }
         }
     },
 });
