@@ -1688,8 +1688,8 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
         var detailWin = this.createSubWindow({
             parentWin: this.win,
             title: 'Timeline Event Details (' + Ext.String.htmlEncode(time) + ')',
-            width: 680,
-            height: 460,
+            width: 760,
+            height: 600,
             minWidth: 480,
             minHeight: 320,
             modal: true,
@@ -2213,12 +2213,15 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
                     return;
                 }
                 if (json && json.success && json.result) {
-                    page.applyDiskwatchStatus(json.result);
-                    if (json.result.state === 'running') {
-                        page._dwPollActive = true;
-                        page.scheduleDiskwatchPoll();
-                    } else {
-                        page.stopDiskwatchPolling();
+                    try {
+                        page.applyDiskwatchStatus(json.result);
+                    } finally {
+                        if (json.result.state === 'running') {
+                            page._dwPollActive = true;
+                            page.scheduleDiskwatchPoll();
+                        } else {
+                            page.stopDiskwatchPolling();
+                        }
                     }
                 } else if (fromPoll) {
                     page.stopDiskwatchPolling();
@@ -2376,13 +2379,18 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
                 return sortDir === 'ASC' ? a.seq - b.seq : b.seq - a.seq;
             });
             tStore.loadData(timelineRows);
-            if (timelineGrid.setTitle) {
-                var totalEvents = parseInt(res.eventCount, 10) || 0;
-                timelineGrid.setTitle(
-                    rawTimeline.length > 0 && totalEvents > rawTimeline.length
-                        ? 'Timeline (last ' + rawTimeline.length + ' of ' + totalEvents + ')'
-                        : 'Timeline',
-                );
+            var totalEvents = parseInt(res.eventCount, 10) || 0;
+            var nextTitle =
+                rawTimeline.length > 0 && totalEvents > rawTimeline.length
+                    ? 'Timeline (last ' + rawTimeline.length + ' of ' + totalEvents + ')'
+                    : 'Timeline';
+            if (timelineGrid.title !== nextTitle) {
+                timelineGrid.title = nextTitle;
+                if (timelineGrid.tab && timelineGrid.tab.setText) {
+                    timelineGrid.tab.setText(nextTitle);
+                } else if (timelineGrid.setTitle) {
+                    timelineGrid.setTitle(nextTitle);
+                }
             }
         }
     },
