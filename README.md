@@ -130,6 +130,10 @@ The **HDD Monitor** tab helps you find out **which processes or AppCentral appli
 
    - **`sd*2` / `md0`** corresponds to ADM's system root partition (`/`).
    - **`sd*4` / `md1`** corresponds to the primary HDD data volume (`/volume1`).
+   - **`WAKE`** highlights events where a drive transitioned from `standby` to `active/idle`. Click any timeline row to open **Timeline Event Details** with active processes, concurrent network context, and the full RAID/disk/partition breakdown:
+
+   ![MountFix HDD Monitor Timeline Event Details](docs/images/hdd-monitor-event-details.png)
+
    - **`(kernel/short-lived process)`** means either a kernel metadata/journal operation with no userspace I/O or a very short process that exited before the sample finished.
 
 ### Important Rules & Awareness
