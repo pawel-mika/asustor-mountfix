@@ -1184,9 +1184,9 @@ Ext.define('AS.ARC.apps.MountFix.Actions', {
             '<b>Relocate an app (HDD &rarr; SSD):</b><br>' +
             '1. Stop the app in AppCentral &rarr; 2. <b>Copy to target</b> &rarr; 3. <b>Mount</b> &rarr; 4. Start the app.<br><br>' +
             '<b>Move back to HDD (SSD &rarr; HDD):</b><br>' +
-            '1. Stop the app in AppCentral &rarr; 2. <b>Unmount &amp; Sync-back</b> &rarr; 3. Start the app &rarr; 4. (Optional) <b>Delete target</b> to reclaim SSD space.<br><br>' +
+            '1. Stop the app in AppCentral &rarr; 2. <b>Unmount &amp; Sync-back</b> &rarr; 3. Start the app &rarr; 4. (Optional) once verified, stop the app and click <b>Delete target</b> to reclaim SSD space.<br><br>' +
             '<b>HDD Monitor (also useful on HDD-only NAS):</b><br>' +
-            'Even without an SSD volume, you can use the <b>HDD Monitor</b> tab (read-only, all state in RAM <code>/tmp</code>) to see which processes or AppCentral packages wake your mechanical drives from standby.<br><br>' +
+            'Even without an SSD volume, you can use the <b>HDD Monitor</b> tab (read-only, all state in RAM <code>/tmp</code>) to see which processes, AppCentral packages, or network clients wake your mechanical drives from standby. Double-click any <b>Timeline</b> row for full event details, or use <b>Export</b> (JSON/CSV).<br><br>' +
             '<b>Important safety rules:</b><br>' +
             '&bull; Always stop an application before copying, mounting, unmounting, syncing back, or deleting target data.<br>' +
             '&bull; <b>Sync back</b> and overwriting an existing target use mirror mode (<code>--delete</code>).<br>' +

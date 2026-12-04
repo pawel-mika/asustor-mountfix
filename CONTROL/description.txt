@@ -5,7 +5,7 @@ Even on an HDD-only NAS (without an SSD volume), MountFix is useful for its read
 Features:
 - Copy, sync-back, and safely delete target application data with background rsync (hard links, xattrs/ACLs, mirror mode, diff preview, and live progress)
 - Automatic boot and shutdown mount management (S02MountFix / K02MountFix) with jq-free boot path and safe per-path unmount guards
-- Read-only HDD Activity Monitor (30s-12h, stored in RAM /tmp) to diagnose HDD wakeups and standby blockers — works on HDD-only NAS setups too
+- Read-only HDD Activity Monitor (30s-12h, stored in RAM /tmp) with standby wakeup detection, network client context, and JSON/CSV export — works on HDD-only NAS setups too
 - Native ADM UI with SSD/NVMe detection, fast two-tier validation with size caching, and boot-config mismatch warnings
 
 Note: Always stop an application in AppCentral before copying, mounting, unmounting, syncing back, or deleting target data, and keep current backups of critical data.

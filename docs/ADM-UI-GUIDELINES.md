@@ -62,6 +62,8 @@ Use one of these two verified patterns — **never** nest `<input type="checkbox
 
 - **Grid inside `fieldset` with `layout: 'fit'`:** ExtJS 4 does not subtract the `<legend>` height (~28px), which clips the last row. Always add `padding: '0 0 28 0'` to the grid.
 - **Selectable rows for running apps:** Never apply `x-item-disabled` via `viewConfig.getRowClass` on rows that still need to be selectable (it blocks click events). Use a custom CSS class (`mf-app-running`) instead.
+- **Multi-row `fieldset` inside `vbox` (`align: 'stretch'`):** Give multi-row controls fieldsets an explicit `height` (e.g. `height: 98` in `mf_diskwatch.js`) so ExtJS 4 does not clip secondary rows, and use `minWidth` (not a tight fixed `width`) on buttons with a dropdown `menu` arrow.
+- **Updating tab titles inside `Ext.tab.Panel`:** When renaming a child panel/grid tab dynamically (e.g. `Timeline (last 2000 of N)`), update `panel.tab.setText(nextTitle)` (guarded by `panel.title !== nextTitle`) rather than relying solely on `panel.setTitle(...)`.
 - **Combo store reload without re-triggering `change`:** Wrap `store.loadData(...)` + `setValue(...)` with `combo.suspendEvents()` / `combo.resumeEvents()` so refreshing volume free space does not trigger a redundant full `validate()`.
 
 ---
@@ -70,7 +72,7 @@ Use one of these two verified patterns — **never** nest `<input type="checkbox
 
 - **Always set `enableFailureReturn: true`:** On HTTP 5xx, network drops, or timeouts, ADM's `AS.ARC.ajax` skips the caller's `failure` callback unless `enableFailureReturn: true` is set, leaving `maskStack` overlays stuck permanently.
 - **Error payload location:** When a CGI returns HTTP 200 with top-level `"success": false`, ADM routes it to `failure(json)` (not `success`). Always inspect `(json && json.result && json.result.error) || (json && json.error)`.
-- **Polling:** Use chained `setTimeout` (never overlapping `setInterval`) and always cancel active timers in `this.win.on('beforeclose', ...)`.
+- **Polling:** Use chained `setTimeout` (never overlapping `setInterval`), wrap UI update callbacks in `try { ... } finally { scheduleNextPoll(); }` so rendering exceptions cannot silently stop live polling, and always cancel active timers in `this.win.on('beforeclose', ...)`.
 - **Non-blocking validation:** Track in-flight `validate()` requests via `_validatingCount` and disable action buttons while `_validatingCount > 0` instead of masking the whole window.
 
 ---

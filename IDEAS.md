@@ -138,16 +138,16 @@ Neither `/proc/<pid>/io` nor `iotop` tells you **which volume** a process touche
 
 ### 3.4 HDD Monitor v2: Wakeup Transitions, Network Client Attribution & Export
 
-> **Status:** **Planned / In Progress** — motivated by field investigations of open ADM browser tabs (`volume.cgi` short-lived CGI polling) and hidden macOS `nobrowse` SMB mounts (`dirty_writeback` 4 KB metadata flushes every ~30 min), both of which appear in `iotop-static` only as `(kernel/short-lived process)`.
+> **Status:** **Implemented** (`0.1.4`–`0.1.9`) — motivated by field investigations of open ADM browser tabs (`volume.cgi` short-lived CGI polling) and hidden macOS `nobrowse` SMB mounts (`dirty_writeback` 4 KB metadata flushes every ~30 min), both of which appear in `iotop-static` only as `(kernel/short-lived process)`.
 
-1. **Real `standby -> active` wakeup detection (`wakeupCount` + `[WAKE]` badge):**
-   - Track per-disk standby state between `hdparm -C` checks (read-only, never wakes sleeping drives). When HDD I/O occurs after any base disk was in `standby`/`sleeping`, re-check `hdparm -C`, mark the timeline row as `wakeup: true`, and increment `wakeupCount` separately from total `eventCount`.
-2. **Zero-HDD-I/O network client snapshot (`/proc/net/tcp`):**
-   - On each HDD I/O event, parse `/proc/net/tcp` (and `tcp6` if present) in POSIX `awk` for `ESTABLISHED` / `TIME_WAIT` non-loopback clients on known NAS ports (`SMB` 445/139, `ADM-Web` from `/etc/nas.conf`, `SSH` from `/etc/ssh/sshd_config`, `DLNA` 8200, `NFS` 2049, `FTP` 21) and attach deduplicated `Service(IP)` tags to the timeline entry.
+1. **Real `standby -> active` wakeup detection (`wakeupCount` + `WAKE` badge + per-culprit `wakeups`):**
+   - Tracks per-disk standby state across `hdparm -C` checks (read-only, never wakes sleeping drives, including ASUSTOR `standby(0x0)`), preserves mid-spinup transitions across periodic 60s refreshes, marks zero-block-I/O spin-ups as `(spin-up / SMART ioctl)`, and sorts Summary culprits by `Wakeups` first.
+2. **Zero-HDD-I/O network client snapshot (`/proc/net/tcp` + `tcp6`):**
+   - On each HDD I/O or wakeup event, parses `/proc/net/tcp` and `tcp6` in POSIX `awk` for `ESTABLISHED` and fresh `TIME_WAIT` (filtering out stale `TIME_WAIT` sockets older than `interval + 4s`) non-loopback clients on known NAS ports (`SMB` 445/139, `ADM-Web` from `/etc/nas.conf`, `SSH` from `/etc/nas.conf` `[Sshd]` + `/etc/ssh/sshd_config`, `DLNA` 8200, `NFS` 2049, `FTP` 21) and attaches deduplicated `Service(IP)` tags.
 3. **UI Ergonomics & Client-Side Export:**
-   - Widen the MountFix ADM window to 80% of the ExtJS desktop viewport width (removing the 1020px cap).
-   - Scale Timeline columns (`Time` fixed, `HDD Devices (+R/+W)` 80% / `flex: 4`, `Active Processes` 20% / `flex: 1`) with compact array-first device badges (`md1 W 4K`, `md0 W 12K`) and multi-line hover tooltips (plus double-click copyable detail popup) instead of cell wrapping.
-   - Add an in-browser **Export ▾** menu (`JSON` full report, `CSV` Summary, `CSV` Timeline) using `Blob` downloads with zero NAS/HDD I/O.
+   - Widened the MountFix ADM window to 80% of the ExtJS desktop viewport width and height.
+   - Balanced Timeline columns (`Time` fixed with `WAKE` badge and sequence sort toggle, `HDD Devices (+R/+W)` and `Active Processes` at `flex: 1` 50/50), raised the ring buffer cap to **2000** events (`Timeline (last 2000 of N)` truncation indicator + `HH:MM–HH:MM` capture window), added a **Wakeups only (Timeline)** filter, and added a resizable `760×600` **Timeline Event Details** modal on row double-click.
+   - Added an in-browser **Export** menu (`JSON` full report, `CSV` Summary, `CSV` Timeline) using `Blob` downloads with zero NAS/HDD I/O, and ensured package stop/upgrade cleanly stops any active worker.
 
 ---
 

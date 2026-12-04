@@ -2,10 +2,10 @@
 
 | | |
 |---|---|
-| **Date** | 2026-11-19 (updated 2026-11-26) |
-| **Reviewed revision** | Initial audit on `96ac956` (`0.0.0.102`); Stage 1 verified on NAS in `0.0.0.103`–`0.0.0.105`; Stage 2 Branches 1–4 verified in `0.0.0.106`–`0.0.0.123`; Post-Stage 2 **HDD Activity Monitor** verified on NAS in `0.0.0.124`–`0.0.0.130` (`7915442`, see §12); Post-Stage 2 **Safe "Delete Target" Workflow** & **ADM 5.1.5 UI Guidelines** implemented in `0.0.0.131`–`0.0.0.134` (`5d4b9d2`–`a5e6cce`, see §13) |
-| **Scope** | Whole repository: `CONTROL/`, `webman/` (CGI + shell library + ExtJS UI), `bin/`, `build.sh` / `buildJs.sh`, `tests/`, `etc/` |
-| **Status** | **Stage 1, Stage 2, HDD Activity Monitor (`IDEAS.md` §3), Safe *Delete Target* (`IDEAS.md` §2), and `validate.cgi` C/D.2 + live transfer progress fix (§14) complete.** All audit findings `F1`–`F17` and all `IDEAS.md` §1–§3 proposals resolved. |
+| **Date** | 2026-11-19 (updated 2026-12-04) |
+| **Reviewed revision** | Initial audit on `96ac956` (`0.0.0.102`); Stage 1–2 & Post-Stage 2 in `0.0.0.103`–`0.0.0.135`; SemVer releases, CI workflow & HDD Monitor v2 in `0.1.0`–`0.1.9` (`8aee341`, see §12–§16) |
+| **Scope** | Whole repository: `CONTROL/`, `webman/` (CGI + shell library + ExtJS UI), `bin/`, `.github/workflows/`, `build.sh` / `buildJs.sh`, `tests/`, `etc/` |
+| **Status** | **Stage 1, Stage 2, HDD Activity Monitor v1/v2 (`IDEAS.md` §3), Safe *Delete Target* (`IDEAS.md` §2), `validate.cgi` C/D.2 + live transfer progress (§14), early-boot `jq` race fix (§15), and SemVer `0.1.0`–`0.1.9` release polish (§16) complete.** All audit findings `F1`–`F17` and `IDEAS.md` §1–§3 resolved (`IDEAS.md` §4 ARM/ARM64 tracked in backlog). |
 
 ---
 
@@ -704,3 +704,16 @@ During a live NAS reboot test on ADM 5.1.5 (`0.0.0.135`):
   4. `loadConfig()` (`webman/mf_actions.js`) displays the backend error persistently and disables `#btnApply` until a successful config load (and `#btnRefresh` in `webman/mf_core.js` retries `loadConfig()` when initial load failed).
   5. Covered by automated regression tests in `tests/test_lib_and_cgi.sh` (Test 17) and `tests/test_ui_build.sh`.
 - **Architectural note (deeper root cause):** While boot/shutdown (`CONTROL/start-stop.sh`) is fully decoupled from Entware via `etc/mounts.list`, the CGI/UI layer still depends on Entware's `jq` (`depends: ["entware"]` in `CONTROL/config.json`), so UI access remains blocked until `S52entware` finishes starting `/opt`. The fix above resolves the fail-open bugs (`[ -x ]` false positive, dead `mounts.list` fallback, silent `apps: []` with active `Apply`), whereas eliminating the runtime dependency completely (allowing the UI to load even while Entware is stopped or still booting) would require either bundling a static `jq` binary in `bin/` (analogous to `bin/iotop-static`) or parsing JSON without `jq`.
+
+---
+
+## 16. SemVer `0.1.0`–`0.1.9` — Licensing, CI Releases & HDD Monitor v2 (`7dc56a5`–`8aee341`)
+
+- **SemVer, Licensing & Automated Releases (`0.1.0`–`0.1.3`):** Switched `CONTROL/config.json` and `build.sh --bump` to standard `MAJOR.MINOR.PATCH` SemVer, added `LICENSE` (MIT), `THIRD_PARTY_LICENSES.md`, and `licenses/GPL-2.0.txt` (bundled inside the `.apk` for `bin/iotop-static`), and added `.github/workflows/release.yml` to run `./tests/run_all.sh`, bump the patch version, tag `vX.Y.Z`, and publish `MountFix_<ver>_x86-64.apk` to GitHub Releases.
+- **HDD Monitor v2 (`0.1.4`–`0.1.9`):**
+  - Added real `standby`/`sleeping` → `active/idle` wakeup transition tracking (`wakeupCount`, `WAKE` badges, per-culprit `wakeups` sorted first, preserved across 60s `hdparm -C` refreshes, plus `(spin-up / SMART ioctl)` attribution for 0-block-I/O wakeups).
+  - Added zero-HDD-I/O concurrent network client snapshots from `/proc/net/tcp` + `tcp6` (`SMB`, `ADM-Web`, `SSH` from `/etc/nas.conf` `[Sshd]` + `sshd_config`, `DLNA`, `NFS`, `FTP`) with stale `TIME_WAIT` filtering (`> interval + 4s`).
+  - Raised the Timeline ring buffer cap from `200` to **`2000`** events (`Timeline (last 2000 of N)` truncation header + `HH:MM–HH:MM` capture window), added a **Wakeups only (Timeline)** filter, client-side `JSON` / `CSV` `Blob` export, a `760×600` grouped **Timeline Event Details** modal on row double-click, and automatic worker stop in `CONTROL/pre-install.sh` (`upgrade`) and `CONTROL/start-stop.sh` (`stop`).
+- **ADM 5.1.5 `AS.ARC.subWindow` & `Ext.tab.Panel` Refinements (`0.1.6`–`0.1.9`, superseding the earlier `layout: 'fit'` note in §11.1 / §13):**
+  - `adm3.css` forces `.x-window-body` to `height: calc(100% - 40px) !important` and `fbar` buttons to `min-width: 90px !important`, while `AS.ARC.modalWindow` resets `resizable: false` in its constructor. All `subWindow` modals now use `createSubWindow(cfg)` (`win.resizable = true` post-create), a single `xtype: 'asPanelTop10'` item (`as-content` `calc(100% - 60px)` scroll area above the footer, never `layout: 'fit'`), and auto-sized `fbar` buttons (see `docs/ADM-UI-GUIDELINES.md` §2).
+  - Dynamic tab title updates on `Ext.tab.Panel` child grids use `grid.tab.setText(...)` inside a `try / finally` poll guard (`d0dfe8a`) so live status polling never aborts.
