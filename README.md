@@ -184,6 +184,16 @@ The **HDD Monitor** tab helps you find out **which processes or AppCentral appli
 
 ---
 
+## Experimental Branch Note: ZRAM Swap (Frozen / On Hold)
+
+The ZRAM swap implementation on branch `feat/zram-swap` is **currently frozen and not merged to `master`** due to an ASUSTOR ADM 5.1.5 kernel packaging omission:
+
+- ADM 5.1.5 (`6.6.x`) ships `/lib/modules/6.6.x/zram.ko` (`depends: zsmalloc`) and references `zsmalloc` in `modules.dep.bb`, **but omits `zsmalloc.ko`** and does not build `CONFIG_ZSMALLOC=y` into the kernel.
+- Loading `zram.ko` therefore fails with `zram: Unknown symbol zs_create_pool (err -2)`.
+- Full design, verification notes, and resume steps are documented in [docs/superpowers/specs/2026-12-17-zram-swap-design.md](docs/superpowers/specs/2026-12-17-zram-swap-design.md). This branch is kept ready to resume once ASUSTOR ships `zsmalloc.ko` (or enables `CONFIG_ZSMALLOC=y`).
+
+---
+
 ## Disclaimer & License
 
 > **Use this software at your own risk.** MountFix performs low-level bind-mount, file-mirroring (`rsync --delete`), and optional Linux kernel (`sysctl`) operations. It is provided *"as is"*, without warranty of any kind. The author is not liable for any data loss, system instability, service downtime, or hardware damage. Future ASUSTOR ADM updates may alter how AppCentral or volumes operate.
