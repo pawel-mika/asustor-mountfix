@@ -8,6 +8,17 @@ CONFIG_FILE="${CONFIG_FILE:-$MF_ROOT/etc/mountfix.conf}"
 MOUNTS_LIST_FILE="${MOUNTS_LIST_FILE:-$(dirname "$CONFIG_FILE")/mounts.list}"
 PROC_ROOT="${PROC_ROOT:-/proc}"
 PROC_MOUNTS="${PROC_MOUNTS:-/proc/mounts}"
+PROC_MEMINFO="${PROC_MEMINFO:-/proc/meminfo}"
+PROC_SWAPS="${PROC_SWAPS:-/proc/swaps}"
+SYS_BLOCK_ROOT="${SYS_BLOCK_ROOT:-/sys/block}"
+SYS_ZRAM_CONTROL="${SYS_ZRAM_CONTROL:-/sys/class/zram-control}"
+ZRAM_DEV="${ZRAM_DEV:-/dev/zram0}"
+ZRAM_MODULE_PATH="${ZRAM_MODULE_PATH:-/lib/modules/$(uname -r)/zram.ko}"
+INSMOD_BIN="${INSMOD_BIN:-insmod}"
+MODPROBE_BIN="${MODPROBE_BIN:-modprobe}"
+MKSWAP_BIN="${MKSWAP_BIN:-mkswap}"
+SWAPON_BIN="${SWAPON_BIN:-swapon}"
+SWAPOFF_BIN="${SWAPOFF_BIN:-swapoff}"
 
 get_app_plugin_path() {
     printf '%s/%s/%s/%s\n' "$DIR_VOL1" "$DIR_PLUGINS" "$DIR_APP_CENTRAL" "$1"
@@ -298,4 +309,275 @@ is_sysctl_tuning_enabled() {
     local cfg="${1:-$CONFIG_FILE}"
     [ -f "$cfg" ] || return 1
     grep -qE '"enableSysctlTuning"[[:space:]]*:[[:space:]]*true' "$cfg" 2>/dev/null
+}
+
+# 512 MB safety buffer (in kB) required in MemAvailable before any swapoff
+ZRAM_SWAPOFF_BUFFER_KB=524288
+
+_zram_has_cmd() {
+    local bin="${1:-}"
+    [ -n "$bin" ] || return 1
+    [ -x "$bin" ] || command -v "$bin" >/dev/null 2>&1
+}
+
+_zram_mem_kb() {
+    local key="$1"
+    [ -r "$PROC_MEMINFO" ] || { echo "0"; return 0; }
+    awk -v k="${key}:" '$1 == k { print $2; found = 1; exit } END { if (!found) print 0 }' "$PROC_MEMINFO" 2>/dev/null
+}
+
+_zram_mem_available_kb() {
+    local avail
+    avail=$(_zram_mem_kb "MemAvailable")
+    if [ "${avail:-0}" -gt 0 ] 2>/dev/null; then
+        echo "$avail"
+        return 0
+    fi
+    _zram_mem_kb "MemFree"
+}
+
+# Parse zramSwapSizeMb from mountfix.conf without jq; defaults to 0 if missing/invalid
+get_zram_swap_size_mb() {
+    local cfg="${1:-$CONFIG_FILE}"
+    local val
+    [ -f "$cfg" ] || { echo "0"; return 0; }
+    val=$(awk '
+        match($0, /"zramSwapSizeMb"[ \t]*:[ \t]*[^,} \t\r]+/) {
+            s = substr($0, RSTART, RLENGTH)
+            sub(/^"zramSwapSizeMb"[ \t]*:[ \t]*/, "", s)
+            print s
+            exit
+        }
+    ' "$cfg" 2>/dev/null)
+    case "$val" in
+        0|512|1024|2048|4096) echo "$val" ;;
+        *) echo "0" ;;
+    esac
+}
+
+# Return largest allowed ZRAM size (MB) that does not exceed MemTotal / 2
+get_zram_max_allowed_mb() {
+    local total_kb half_mb
+    total_kb=$(_zram_mem_kb "MemTotal")
+    case "$total_kb" in
+        ""|*[!0-9]*) echo "0"; return 0 ;;
+    esac
+    half_mb=$((total_kb / 2048))
+    if [ "$half_mb" -ge 4096 ]; then
+        echo "4096"
+    elif [ "$half_mb" -ge 2048 ]; then
+        echo "2048"
+    elif [ "$half_mb" -ge 1024 ]; then
+        echo "1024"
+    elif [ "$half_mb" -ge 512 ]; then
+        echo "512"
+    else
+        echo "0"
+    fi
+}
+
+# Return 0 if ZRAM kernel support and swap tools are available; print reason and return 1 otherwise
+detect_zram_support() {
+    local zram_name="${ZRAM_DEV##*/}"
+    if [ ! -d "$SYS_ZRAM_CONTROL" ] && [ ! -d "$SYS_BLOCK_ROOT/$zram_name" ] && [ ! -f "$ZRAM_MODULE_PATH" ]; then
+        echo "zram kernel module not found"
+        return 1
+    fi
+    if ! _zram_has_cmd "$MKSWAP_BIN"; then
+        echo "mkswap command not found"
+        return 1
+    fi
+    if ! _zram_has_cmd "$SWAPON_BIN"; then
+        echo "swapon command not found"
+        return 1
+    fi
+    if ! _zram_has_cmd "$SWAPOFF_BIN"; then
+        echo "swapoff command not found"
+        return 1
+    fi
+    return 0
+}
+
+# Print live ZRAM status as JSON: {supported, active, sizeMb, usedMb, maxAllowedMb, reason}
+get_zram_status_json() {
+    local supported="false"
+    local active="false"
+    local size_mb=0
+    local used_mb=0
+    local max_allowed reason zram_name swap_line size_kb used_kb disksize_bytes
+
+    max_allowed=$(get_zram_max_allowed_mb)
+    if reason=$(detect_zram_support 2>/dev/null); then
+        supported="true"
+        reason=""
+    fi
+
+    if [ "$supported" = "true" ] && [ -r "$PROC_SWAPS" ]; then
+        swap_line=$(awk -v dev="$ZRAM_DEV" 'NR > 1 && $1 == dev { print $3, $4; exit }' "$PROC_SWAPS" 2>/dev/null)
+        if [ -n "$swap_line" ]; then
+            active="true"
+            size_kb=${swap_line%% *}
+            used_kb=${swap_line#* }
+            zram_name="${ZRAM_DEV##*/}"
+            if [ -r "$SYS_BLOCK_ROOT/$zram_name/disksize" ]; then
+                disksize_bytes=$(cat "$SYS_BLOCK_ROOT/$zram_name/disksize" 2>/dev/null)
+                case "$disksize_bytes" in
+                    ""|*[!0-9]*) disksize_bytes=0 ;;
+                esac
+                if [ "$disksize_bytes" -gt 0 ]; then
+                    size_mb=$((disksize_bytes / 1048576))
+                fi
+            fi
+            if [ "$size_mb" -eq 0 ]; then
+                case "$size_kb" in
+                    ""|*[!0-9]*) size_mb=0 ;;
+                    *) size_mb=$(((size_kb + 512) / 1024)) ;;
+                esac
+            fi
+            case "$used_kb" in
+                ""|*[!0-9]*) used_mb=0 ;;
+                *) used_mb=$((used_kb / 1024)) ;;
+            esac
+        fi
+    fi
+
+    printf '{"supported":%s,"active":%s,"sizeMb":%s,"usedMb":%s,"maxAllowedMb":%s,"reason":"%s"}\n' \
+        "$supported" "$active" "$size_mb" "$used_mb" "$max_allowed" "$(json_escape "$reason")"
+}
+
+_zram_flush_other_swaps() {
+    [ -r "$PROC_SWAPS" ] || return 0
+    local entries dev used_kb avail_kb required_kb
+    entries=$(awk -v dev="$ZRAM_DEV" 'NR > 1 && $1 != dev && ($4 + 0) > 0 { print $1, $4 }' "$PROC_SWAPS" 2>/dev/null)
+    [ -n "$entries" ] || return 0
+
+    printf '%s\n' "$entries" | while IFS=' ' read -r dev used_kb; do
+        [ -n "$dev" ] || continue
+        avail_kb=$(_zram_mem_available_kb)
+        required_kb=$((used_kb + ZRAM_SWAPOFF_BUFFER_KB))
+        if [ "$avail_kb" -lt "$required_kb" ]; then
+            echo "Warning: Skipped flushing swap $dev ($((used_kb / 1024)) MB used) due to insufficient available RAM ($((avail_kb / 1024)) MB available)"
+            continue
+        fi
+        if "$SWAPOFF_BIN" "$dev" 2>/dev/null; then
+            "$SWAPON_BIN" "$dev" 2>/dev/null || echo "Warning: Failed to re-enable swap $dev after flush"
+        else
+            echo "Warning: Failed to flush swap $dev"
+        fi
+    done
+    return 0
+}
+
+# Configure live /dev/zram0 swap to target_mb (0 to disable), with RAM safety checks
+apply_zram_swap() {
+    local target_mb="${1:-}"
+    local reason max_allowed zram_name swap_line zram_active zram_used_kb current_bytes current_mb
+    local avail_kb required_kb disksize_bytes
+
+    case "$target_mb" in
+        0|512|1024|2048|4096) ;;
+        *)
+            echo "Error: Invalid ZRAM swap size '$target_mb'" >&2
+            return 1
+            ;;
+    esac
+
+    if [ "$target_mb" -gt 0 ]; then
+        if ! reason=$(detect_zram_support 2>/dev/null); then
+            echo "Error: ZRAM swap unavailable: $reason" >&2
+            return 1
+        fi
+        max_allowed=$(get_zram_max_allowed_mb)
+        if [ "$target_mb" -gt "$max_allowed" ]; then
+            echo "Error: Requested ZRAM size (${target_mb} MB) exceeds safe limit (${max_allowed} MB)" >&2
+            return 1
+        fi
+    fi
+
+    zram_name="${ZRAM_DEV##*/}"
+    zram_active=0
+    zram_used_kb=0
+    if [ -r "$PROC_SWAPS" ]; then
+        swap_line=$(awk -v dev="$ZRAM_DEV" 'NR > 1 && $1 == dev { print $4; exit }' "$PROC_SWAPS" 2>/dev/null)
+        if [ -n "$swap_line" ]; then
+            zram_active=1
+            zram_used_kb="$swap_line"
+        fi
+    fi
+
+    current_mb=0
+    if [ -r "$SYS_BLOCK_ROOT/$zram_name/disksize" ]; then
+        current_bytes=$(cat "$SYS_BLOCK_ROOT/$zram_name/disksize" 2>/dev/null)
+        case "$current_bytes" in
+            ""|*[!0-9]*) current_bytes=0 ;;
+        esac
+        current_mb=$((current_bytes / 1048576))
+    fi
+
+    # Fast no-op when live state already matches target
+    if [ "$target_mb" -eq 0 ] && [ "$zram_active" -eq 0 ]; then
+        return 0
+    fi
+    if [ "$target_mb" -gt 0 ] && [ "$zram_active" -eq 1 ] && [ "$current_mb" -eq "$target_mb" ]; then
+        _zram_flush_other_swaps
+        return 0
+    fi
+
+    # Safe teardown of currently active zram0
+    if [ "$zram_active" -eq 1 ]; then
+        avail_kb=$(_zram_mem_available_kb)
+        required_kb=$((zram_used_kb + ZRAM_SWAPOFF_BUFFER_KB))
+        if [ "$avail_kb" -lt "$required_kb" ]; then
+            echo "Error: Insufficient available RAM to disable ZRAM swap ($((avail_kb / 1024)) MB available, $((required_kb / 1024)) MB required)" >&2
+            return 1
+        fi
+        if ! "$SWAPOFF_BIN" "$ZRAM_DEV"; then
+            echo "Error: Failed to swapoff $ZRAM_DEV" >&2
+            return 1
+        fi
+        if [ -e "$SYS_BLOCK_ROOT/$zram_name/reset" ]; then
+            echo 1 > "$SYS_BLOCK_ROOT/$zram_name/reset"
+        fi
+    fi
+
+    [ "$target_mb" -eq 0 ] && return 0
+
+    # Load zram module if device node/sysfs is not present yet
+    if [ ! -d "$SYS_BLOCK_ROOT/$zram_name" ]; then
+        if [ -f "$ZRAM_MODULE_PATH" ] && _zram_has_cmd "$INSMOD_BIN"; then
+            if ! "$INSMOD_BIN" "$ZRAM_MODULE_PATH"; then
+                echo "Error: Failed to load $ZRAM_MODULE_PATH" >&2
+                return 1
+            fi
+        elif _zram_has_cmd "$MODPROBE_BIN"; then
+            if ! "$MODPROBE_BIN" zram; then
+                echo "Error: Failed to load zram module via modprobe" >&2
+                return 1
+            fi
+        fi
+    fi
+
+    if [ ! -d "$SYS_BLOCK_ROOT/$zram_name" ]; then
+        echo "Error: ZRAM sysfs directory $SYS_BLOCK_ROOT/$zram_name not found" >&2
+        return 1
+    fi
+
+    disksize_bytes=$((target_mb * 1048576))
+    echo "$disksize_bytes" > "$SYS_BLOCK_ROOT/$zram_name/disksize" || {
+        echo "Error: Failed to set $SYS_BLOCK_ROOT/$zram_name/disksize" >&2
+        return 1
+    }
+
+    if ! "$MKSWAP_BIN" "$ZRAM_DEV" >/dev/null; then
+        echo "Error: mkswap $ZRAM_DEV failed" >&2
+        return 1
+    fi
+
+    if ! "$SWAPON_BIN" -p 100 "$ZRAM_DEV"; then
+        echo "Error: swapon -p 100 $ZRAM_DEV failed" >&2
+        return 1
+    fi
+
+    _zram_flush_other_swaps
+    return 0
 }
