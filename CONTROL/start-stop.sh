@@ -72,6 +72,39 @@ apply_sysctl_tuning() {
     "$SYSCTL_BIN" -w vm.dirty_expire_centisecs=6000 2>/dev/null || true
 }
 
+apply_zram_on_start() {
+    local size_mb reason out
+    size_mb=$(get_zram_swap_size_mb)
+    if [ "${size_mb:-0}" -le 0 ] 2>/dev/null; then
+        return 0
+    fi
+    if ! reason=$(detect_zram_support 2>/dev/null); then
+        log_warn "ZRAM swap configured (${size_mb} MB) but unavailable: $reason"
+        return 0
+    fi
+    if out=$(apply_zram_swap "$size_mb" 2>&1); then
+        log_msg "ZRAM swap applied (${size_mb} MB)"
+        [ -n "$out" ] && log_warn "ZRAM swap notice: $out"
+    else
+        log_warn "Failed to apply ZRAM swap (${size_mb} MB): $out"
+    fi
+    return 0
+}
+
+stop_zram_if_manual() {
+    local out
+    if is_system_shutdown; then
+        log_msg "System shutdown in progress; skipping ZRAM teardown."
+        return 0
+    fi
+    if out=$(apply_zram_swap 0 2>&1); then
+        [ -n "$out" ] && log_msg "ZRAM swap stop: $out"
+    else
+        log_warn "Skipped ZRAM swap teardown on stop: $out"
+    fi
+    return 0
+}
+
 is_system_shutdown() {
     [ -f "$HALT_ACTION_FILE" ] || return 1
     local action
@@ -154,6 +187,7 @@ collect_stop_entries() {
 do_start() {
     local mounts src tgt
     apply_sysctl_tuning
+    apply_zram_on_start
 
     mounts=$(get_mount_configs)
     if [ $? -ne 0 ]; then
@@ -205,6 +239,7 @@ stop_diskwatch_if_running() {
 do_stop() {
     local entries deadline src tgt busy desc
     stop_diskwatch_if_running
+    stop_zram_if_manual
     entries=$(collect_stop_entries)
     if [ -z "$entries" ]; then
         log_msg "No mounts to stop."

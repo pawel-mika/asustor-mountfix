@@ -216,4 +216,135 @@ for mode in stop upgrade; do
     jq -e '.state == "stopped"' "$DW_STATUS" >/dev/null || fail "$mode must mark running diskwatch status as stopped"
 done
 
+# 11. ZRAM swap lifecycle on start, manual stop, and shutdown skip
+echo "Test 10: start-stop.sh ZRAM start, unsupported warning, manual stop, and REBOOT skip..."
+ZRAM_LC_DIR="$TMP_DIR/zram_lifecycle"
+mkdir -p "$ZRAM_LC_DIR/bin" "$ZRAM_LC_DIR/sys_block" "$ZRAM_LC_DIR/modules" "$ZRAM_LC_DIR/etc"
+touch "$ZRAM_LC_DIR/modules/zram.ko"
+: > "$ZRAM_LC_DIR/etc/mounts.list"
+ZRAM_LC_LOG="$ZRAM_LC_DIR/start-stop.log"
+ZRAM_CALLS="$ZRAM_LC_DIR/calls.log"
+
+cat > "$ZRAM_LC_DIR/bin/insmod" <<EOF
+#!/bin/sh
+echo "insmod \$*" >> "$ZRAM_CALLS"
+mkdir -p "$ZRAM_LC_DIR/sys_block/zram0"
+: > "$ZRAM_LC_DIR/sys_block/zram0/disksize"
+: > "$ZRAM_LC_DIR/sys_block/zram0/reset"
+exit 0
+EOF
+cat > "$ZRAM_LC_DIR/bin/mkswap" <<EOF
+#!/bin/sh
+echo "mkswap \$*" >> "$ZRAM_CALLS"
+exit 0
+EOF
+cat > "$ZRAM_LC_DIR/bin/swapon" <<EOF
+#!/bin/sh
+echo "swapon \$*" >> "$ZRAM_CALLS"
+exit 0
+EOF
+cat > "$ZRAM_LC_DIR/bin/swapoff" <<EOF
+#!/bin/sh
+echo "swapoff \$*" >> "$ZRAM_CALLS"
+exit 0
+EOF
+chmod +x "$ZRAM_LC_DIR/bin/"*
+
+printf '{"targetVolume": "", "selectedApps": [], "enableSysctlTuning": false, "zramSwapSizeMb": 2048}\n' > "$ZRAM_LC_DIR/etc/mountfix.conf"
+printf 'MemTotal:       16777216 kB\nMemAvailable:   8000000 kB\n' > "$ZRAM_LC_DIR/meminfo"
+printf 'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n' > "$ZRAM_LC_DIR/swaps"
+
+# 10a. start with zramSwapSizeMb=2048 brings up zram0
+: > "$ZRAM_CALLS"
+: > "$ZRAM_LC_LOG"
+MOUNTFIX_LIB_SH="$REPO_ROOT/CONTROL/lib.sh" \
+CONFIG_FILE="$ZRAM_LC_DIR/etc/mountfix.conf" \
+MOUNTS_LIST_FILE="$ZRAM_LC_DIR/etc/mounts.list" \
+MOUNTFIX_LOG_FILE="$ZRAM_LC_LOG" \
+ADM_SYSLOG_BIN=/nonexistent \
+SYS_BLOCK_ROOT="$ZRAM_LC_DIR/sys_block" \
+SYS_ZRAM_CONTROL="$ZRAM_LC_DIR/no_control" \
+ZRAM_MODULE_PATH="$ZRAM_LC_DIR/modules/zram.ko" \
+ZRAM_DEV="/dev/zram0" \
+PROC_MEMINFO="$ZRAM_LC_DIR/meminfo" \
+PROC_SWAPS="$ZRAM_LC_DIR/swaps" \
+INSMOD_BIN="$ZRAM_LC_DIR/bin/insmod" \
+MKSWAP_BIN="$ZRAM_LC_DIR/bin/mkswap" \
+SWAPON_BIN="$ZRAM_LC_DIR/bin/swapon" \
+SWAPOFF_BIN="$ZRAM_LC_DIR/bin/swapoff" \
+    /bin/sh "$REPO_ROOT/CONTROL/start-stop.sh" start >/dev/null
+
+grep -q '^swapon -p 100 /dev/zram0$' "$ZRAM_CALLS" || fail "start-stop.sh start must activate zram0 when configured"
+[ "$(cat "$ZRAM_LC_DIR/sys_block/zram0/disksize")" = "2147483648" ] || fail "start-stop.sh start did not set 2048 MB disksize"
+
+# 10b. start when ZRAM is unsupported logs a warning and still succeeds (exit 0)
+: > "$ZRAM_CALLS"
+: > "$ZRAM_LC_LOG"
+MOUNTFIX_LIB_SH="$REPO_ROOT/CONTROL/lib.sh" \
+CONFIG_FILE="$ZRAM_LC_DIR/etc/mountfix.conf" \
+MOUNTS_LIST_FILE="$ZRAM_LC_DIR/etc/mounts.list" \
+MOUNTFIX_LOG_FILE="$ZRAM_LC_LOG" \
+ADM_SYSLOG_BIN=/nonexistent \
+SYS_BLOCK_ROOT="$ZRAM_LC_DIR/no_sys_block" \
+SYS_ZRAM_CONTROL="$ZRAM_LC_DIR/no_control" \
+ZRAM_MODULE_PATH="$ZRAM_LC_DIR/modules/missing.ko" \
+ZRAM_DEV="/dev/zram0" \
+PROC_MEMINFO="$ZRAM_LC_DIR/meminfo" \
+PROC_SWAPS="$ZRAM_LC_DIR/swaps" \
+INSMOD_BIN="$ZRAM_LC_DIR/bin/insmod" \
+MKSWAP_BIN="$ZRAM_LC_DIR/bin/mkswap" \
+SWAPON_BIN="$ZRAM_LC_DIR/bin/swapon" \
+SWAPOFF_BIN="$ZRAM_LC_DIR/bin/swapoff" \
+    /bin/sh "$REPO_ROOT/CONTROL/start-stop.sh" start >/dev/null 2>&1 || \
+    fail "start-stop.sh start must not fail when ZRAM is unsupported"
+grep -qi 'WARN:.*ZRAM' "$ZRAM_LC_LOG" || fail "start-stop.sh start must log warning when ZRAM is unsupported, got: $(cat "$ZRAM_LC_LOG")"
+
+# 10c. manual stop (no HALT_ACTION_FILE) tears down active zram0
+printf 'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n/dev/zram0\t\tpartition\t2097148\t10240\t100\n' > "$ZRAM_LC_DIR/swaps"
+: > "$ZRAM_CALLS"
+: > "$ZRAM_LC_LOG"
+MOUNTFIX_LIB_SH="$REPO_ROOT/CONTROL/lib.sh" \
+CONFIG_FILE="$ZRAM_LC_DIR/etc/mountfix.conf" \
+MOUNTS_LIST_FILE="$ZRAM_LC_DIR/etc/mounts.list" \
+PROC_MOUNTS="$FAKE_MOUNTS_CLEAN" \
+HALT_ACTION_FILE="$ZRAM_LC_DIR/no_halt_action" \
+MOUNTFIX_LOG_FILE="$ZRAM_LC_LOG" \
+ADM_SYSLOG_BIN=/nonexistent \
+SYS_BLOCK_ROOT="$ZRAM_LC_DIR/sys_block" \
+SYS_ZRAM_CONTROL="$ZRAM_LC_DIR/no_control" \
+ZRAM_MODULE_PATH="$ZRAM_LC_DIR/modules/zram.ko" \
+ZRAM_DEV="/dev/zram0" \
+PROC_MEMINFO="$ZRAM_LC_DIR/meminfo" \
+PROC_SWAPS="$ZRAM_LC_DIR/swaps" \
+MKSWAP_BIN="$ZRAM_LC_DIR/bin/mkswap" \
+SWAPON_BIN="$ZRAM_LC_DIR/bin/swapon" \
+SWAPOFF_BIN="$ZRAM_LC_DIR/bin/swapoff" \
+    /bin/sh "$REPO_ROOT/CONTROL/start-stop.sh" stop >/dev/null
+grep -q '^swapoff /dev/zram0$' "$ZRAM_CALLS" || fail "Manual start-stop.sh stop must tear down active zram0"
+
+# 10d. stop during REBOOT skips ZRAM teardown
+printf 'REBOOT\n' > "$ZRAM_LC_DIR/halt-action"
+: > "$ZRAM_CALLS"
+: > "$ZRAM_LC_LOG"
+MOUNTFIX_LIB_SH="$REPO_ROOT/CONTROL/lib.sh" \
+CONFIG_FILE="$ZRAM_LC_DIR/etc/mountfix.conf" \
+MOUNTS_LIST_FILE="$ZRAM_LC_DIR/etc/mounts.list" \
+PROC_MOUNTS="$FAKE_MOUNTS_CLEAN" \
+HALT_ACTION_FILE="$ZRAM_LC_DIR/halt-action" \
+MOUNTFIX_LOG_FILE="$ZRAM_LC_LOG" \
+ADM_SYSLOG_BIN=/nonexistent \
+SYS_BLOCK_ROOT="$ZRAM_LC_DIR/sys_block" \
+SYS_ZRAM_CONTROL="$ZRAM_LC_DIR/no_control" \
+ZRAM_MODULE_PATH="$ZRAM_LC_DIR/modules/zram.ko" \
+ZRAM_DEV="/dev/zram0" \
+PROC_MEMINFO="$ZRAM_LC_DIR/meminfo" \
+PROC_SWAPS="$ZRAM_LC_DIR/swaps" \
+MKSWAP_BIN="$ZRAM_LC_DIR/bin/mkswap" \
+SWAPON_BIN="$ZRAM_LC_DIR/bin/swapon" \
+SWAPOFF_BIN="$ZRAM_LC_DIR/bin/swapoff" \
+    /bin/sh "$REPO_ROOT/CONTROL/start-stop.sh" stop >/dev/null
+if grep -q '^swapoff ' "$ZRAM_CALLS"; then
+    fail "start-stop.sh stop during REBOOT must skip ZRAM teardown, got: $(cat "$ZRAM_CALLS")"
+fi
+
 echo "PASS: Lifecycle hook tests passed."
