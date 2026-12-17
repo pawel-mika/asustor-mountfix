@@ -175,3 +175,16 @@ Allow installing MountFix on ARM-based ASUSTOR NAS models (especially 64-bit `ar
 - **Entware dependency (`depends: ["entware"]`):** Verify `jq`, `rsync`, and `bash` availability and paths on ARM64 Entware.
 - **Kernel I/O accounting:** Confirm `CONFIG_TASK_IO_ACCOUNTING` (`/proc/<pid>/io`) is enabled on Realtek/ARM64 ADM 5.x kernels (without it, HDD Monitor still tracks `/proc/diskstats` activity but cannot attribute KB/s per PID via `proc-io`).
 - **Labeling:** Without physical ARM hardware for testing, mark ARM64 support as experimental / community-tested in `README.md` until verified by users.
+
+---
+
+## 5. Kernel VM Sysctl Tuning: `swappiness=0` & `vfs_cache_pressure=100`
+
+> **Status:** **In Live Testing** (started `2026-12-17` on AS5304T / ADM 5.1.5, kernel `6.6.x`).
+
+- **Observation:** With MountFix's current `sysctl` defaults (`vm.swappiness=1`, `vm.vfs_cache_pressure=10`), idle process pages (e.g. `homepage` Next.js, `defenderd`, `python3.14`) still get pushed into HDD swap (`/dev/md126`) during page-cache spikes despite >11 GB available RAM. Later access to those apps reads from `/dev/md126` and wakes sleeping HDDs.
+- **Live test on NAS (manual `root` override, no plugin changes yet):**
+  - `sysctl -w vm.swappiness=0` (keeps swap emergency-only on kernel 6.6)
+  - `sysctl -w vm.vfs_cache_pressure=100` (reclaim dentry/inode cache before pushing anonymous pages to swap)
+- **Follow-up if stable after a few days (check `cat /proc/swaps` stays at `0`):**
+  - Update `CONTROL/start-stop.sh` (`vm.swappiness=0`, `vm.vfs_cache_pressure=100`), UI label in `webman/mf_core.js` (+ rebuild `webman/mountfix.js`), `README.md`, and `tests/test_lifecycle.sh` / `tests/test_stop_safety.sh`.
