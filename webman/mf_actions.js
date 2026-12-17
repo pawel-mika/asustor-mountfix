@@ -148,15 +148,23 @@ Ext.define('AS.ARC.apps.MountFix.Actions', {
     saveConfig: function () {
         var page = this;
         var actionMsg = 'Saving configuration...';
+        var payload = page.getMfConfig();
         page.maskWindow(actionMsg);
 
         AS.ARC.ajax({
             url: AS.ARC.util.getApiUrlWithSid(page.configApiUrl, { act: 'set' }),
             method: 'POST',
             enableFailureReturn: true,
-            params: Ext.encode(page.getMfConfig()),
+            params: Ext.encode(payload),
             success: function (json) {
-                page.updateStatus('Settings applied successfully', false);
+                if (json && json.zram && page.updateZramControls) {
+                    page.updateZramControls(json.zram, payload.zramSwapSizeMb);
+                }
+                if (json && json.zramWarning) {
+                    page.updateStatus('Settings applied (' + Ext.String.htmlEncode(json.zramWarning) + ')', false, true);
+                } else {
+                    page.updateStatus('Settings applied successfully', false);
+                }
                 page.unmaskWindow(actionMsg);
             },
             failure: function (json) {
@@ -341,6 +349,78 @@ Ext.define('AS.ARC.apps.MountFix.Actions', {
         if (sysctlChk && sysctlChk.setValue) {
             sysctlChk.setValue(!!(newConfig.config && newConfig.config.enableSysctlTuning));
         }
+        if (newConfig.zram && page.updateZramControls) {
+            page.updateZramControls(newConfig.zram, newConfig.config && newConfig.config.zramSwapSizeMb);
+        }
+    },
+
+    formatZramSizeLabel: function (mb) {
+        var n = Number(mb) || 0;
+        if (n >= 1024 && n % 1024 === 0) {
+            return n / 1024 + ' GB';
+        }
+        return n + ' MB';
+    },
+
+    updateZramControls: function (zramInfo, configuredMb) {
+        var page = this;
+        if (!zramInfo || !page.win) return;
+
+        var allOptions = [
+            { value: 0, label: 'Off (0 MB)' },
+            { value: 512, label: '512 MB' },
+            { value: 1024, label: '1 GB' },
+            { value: 2048, label: '2 GB' },
+            { value: 4096, label: '4 GB' },
+        ];
+        var maxAllowed = typeof zramInfo.maxAllowedMb === 'number' ? zramInfo.maxAllowedMb : 4096;
+        var filtered = allOptions.filter(function (opt) {
+            return opt.value === 0 || opt.value <= maxAllowed;
+        });
+
+        var targetVal = Number(configuredMb) || 0;
+        var hasTarget = filtered.some(function (opt) {
+            return opt.value === targetVal;
+        });
+        if (!hasTarget) {
+            targetVal = 0;
+        }
+
+        var zramCmb = page.win.down('#cmbZramSwap');
+        if (zramCmb) {
+            if (zramCmb.getStore && zramCmb.getStore()) {
+                zramCmb.getStore().loadData(filtered);
+            }
+            if (zramCmb.suspendEvents) {
+                zramCmb.suspendEvents();
+            }
+            if (zramCmb.setValue) {
+                zramCmb.setValue(targetVal);
+            }
+            if (zramCmb.resumeEvents) {
+                zramCmb.resumeEvents();
+            }
+            if (zramCmb.setDisabled) {
+                zramCmb.setDisabled(!zramInfo.supported);
+            }
+        }
+
+        var lbl = page.win.down('#lblZramStatus');
+        if (lbl && lbl.update) {
+            if (!zramInfo.supported) {
+                lbl.update('Unavailable: ' + Ext.String.htmlEncode(zramInfo.reason || 'not supported'));
+            } else if (zramInfo.active) {
+                lbl.update(
+                    'Active: ' +
+                        page.formatZramSizeLabel(zramInfo.sizeMb) +
+                        ' (' +
+                        (Number(zramInfo.usedMb) || 0) +
+                        ' MB used)',
+                );
+            } else {
+                lbl.update('Inactive');
+            }
+        }
     },
 
     getMfConfig: function () {
@@ -350,6 +430,8 @@ Ext.define('AS.ARC.apps.MountFix.Actions', {
         var values = panel.getValues();
         var sysctlChk = page.win.down('#chkSysctlTuning');
         values.enableSysctlTuning = !!(sysctlChk && sysctlChk.getValue && sysctlChk.getValue());
+        var zramCmb = page.win.down('#cmbZramSwap');
+        values.zramSwapSizeMb = Number(zramCmb && zramCmb.getValue ? zramCmb.getValue() : 0) || 0;
         // 2. Grid (applications)
         var grid = page.win.down('#appGrid');
         values.selectedApps = grid
@@ -1192,7 +1274,8 @@ Ext.define('AS.ARC.apps.MountFix.Actions', {
             '&bull; <b>Sync back</b> and overwriting an existing target use mirror mode (<code>--delete</code>).<br>' +
             '&bull; <b>Delete target</b> previews SSD vs. HDD differences first and requires explicit confirmation.<br>' +
             '&bull; Unmount all apps before uninstalling MountFix (uninstall is blocked while mounts are active).<br>' +
-            '&bull; Kernel <code>sysctl</code> tuning is optional (off by default) and applies on boot only.<br><br>' +
+            '&bull; Kernel <code>sysctl</code> tuning is optional (off by default) and applies on boot only.<br>' +
+            '&bull; Optional <b>ZRAM swap</b> (compressed in-RAM swap at priority 100) absorbs routine swap traffic in RAM to reduce HDD wakeups while keeping system swap as a fallback.<br><br>' +
             '<a href="' + docUrl + '" target="_blank" rel="noopener noreferrer" style="color: #007dff; text-decoration: underline;">' +
             'Open full documentation on GitHub &rarr;</a>' +
             '</div>';

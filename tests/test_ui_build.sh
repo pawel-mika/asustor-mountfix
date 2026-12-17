@@ -1025,12 +1025,88 @@ dwProto.applyDiskwatchStatus.call(truncPage, {
 });
 assert(capturedProgress.includes('20:01\u201302:01'), 'Completed status must display capture HH:MM–HH:MM window');
 assert.strictEqual(capturedTimelineTitle, 'Timeline (last 2 of 471)', 'Timeline tab title must indicate truncation when eventCount > timeline.length');
+
+// Test: ZRAM swap UI controls (unsupported, supported + maxAllowedMb filter, saveConfig payload & status update)
+let zramDisabled = null;
+let zramLoadedOpts = null;
+let zramSelectedVal = null;
+let zramStatusHtml = '';
+const zramComboEvents = [];
+const makeZramPage = (comboVal) => {
+    const page = makePage();
+    page.getMfConfig = actionsProto.getMfConfig;
+    page.setMfConfig = actionsProto.setMfConfig;
+    page.updateZramControls = actionsProto.updateZramControls;
+    page.win.down = (sel) => {
+        if (sel === '#cmbZramSwap') {
+            return {
+                getStore: () => ({
+                    loadData: (rows) => { zramLoadedOpts = rows; },
+                }),
+                suspendEvents: () => zramComboEvents.push('suspend'),
+                resumeEvents: () => zramComboEvents.push('resume'),
+                setDisabled: (d) => { zramDisabled = d; },
+                setValue: (v) => { zramSelectedVal = v; zramComboEvents.push('set:' + v); },
+                getValue: () => comboVal,
+            };
+        }
+        if (sel === '#lblZramStatus') {
+            return { update: (h) => { zramStatusHtml = h; } };
+        }
+        if (sel === '#mainPanel') return { getValues: () => ({ targetVolume: '/volume2' }) };
+        if (sel === '#chkSysctlTuning') return { getValue: () => false, setValue: () => {} };
+        if (sel === '#appGrid') return { getStore: () => ({ loadData() {}, data: { items: [] } }) };
+        return null;
+    };
+    return page;
+};
+
+// Unsupported ZRAM disables #cmbZramSwap and shows reason
+p = makeZramPage(0);
+p.setMfConfig({
+    config: { targetVolume: '/volume2', selectedApps: [], zramSwapSizeMb: 0 },
+    apps: [],
+    zram: { supported: false, active: false, sizeMb: 0, usedMb: 0, maxAllowedMb: 2048, reason: 'zram kernel module not found' },
+});
+assert.strictEqual(zramDisabled, true, '#cmbZramSwap must be disabled when zram.supported is false');
+assert(zramStatusHtml.includes('Unavailable: zram kernel module not found'), 'Expected unavailable reason in #lblZramStatus, got: ' + zramStatusHtml);
+
+// Supported ZRAM filters options > maxAllowedMb, suspends/resumes events, selects configured value, renders Active status
+zramComboEvents.length = 0;
+p = makeZramPage(2048);
+p.setMfConfig({
+    config: { targetVolume: '/volume2', selectedApps: [], zramSwapSizeMb: 2048 },
+    apps: [],
+    zram: { supported: true, active: true, sizeMb: 2048, usedMb: 3, maxAllowedMb: 2048, reason: '' },
+});
+assert.strictEqual(zramDisabled, false, '#cmbZramSwap must be enabled when zram.supported is true');
+assert.deepStrictEqual(Array.from(zramLoadedOpts, (o) => o.value), [0, 512, 1024, 2048], '#cmbZramSwap must filter out 4096 when maxAllowedMb is 2048');
+assert.strictEqual(zramSelectedVal, 2048, '#cmbZramSwap must select configured value 2048');
+assert.deepStrictEqual(zramComboEvents, ['suspend', 'set:2048', 'resume'], 'updateZramControls must suspend/resume events around setValue');
+assert(zramStatusHtml.includes('Active: 2 GB (3 MB used)'), 'Expected Active: 2 GB (3 MB used) in #lblZramStatus, got: ' + zramStatusHtml);
+
+// saveConfig includes zramSwapSizeMb as integer and updates #lblZramStatus + surfaces zramWarning
+sandbox.AS.ARC.ajax = origAjax;
+p = makeZramPage(2048);
+nextAjaxResponse = {
+    success: true,
+    msg: 'Settings saved',
+    zram: { supported: true, active: true, sizeMb: 2048, usedMb: 12, maxAllowedMb: 4096, reason: '' },
+    zramWarning: 'Warning: Skipped flushing swap /dev/md126',
+};
+p.saveConfig();
+const sentPayload = JSON.parse(lastAjaxOpts.params);
+assert.strictEqual(sentPayload.zramSwapSizeMb, 2048, 'saveConfig must include zramSwapSizeMb as integer');
+assert(zramStatusHtml.includes('Active: 2 GB (12 MB used)'), 'saveConfig must update #lblZramStatus from response');
+assert(p.statuses.at(-1).msg.includes('Skipped flushing swap'), 'saveConfig must surface zramWarning in #statusInfo');
 EOF
 fi
 
-# Static checks for 80% desktop width and Export button
+# Static checks for 80% desktop width, Export button, and ZRAM UI controls
 grep -q "Math.floor(vw \* 0.8)" "webman/mf_core.js" || { echo "FAIL: mf_core.js must use 80% viewport width"; exit 1; }
 grep -q "itemId: 'btnDwExport'" "webman/mf_diskwatch.js" || { echo "FAIL: mf_diskwatch.js must define #btnDwExport"; exit 1; }
+grep -q "itemId: 'cmbZramSwap'" "webman/mf_core.js" || { echo "FAIL: mf_core.js must define #cmbZramSwap"; exit 1; }
+grep -q "itemId: 'lblZramStatus'" "webman/mf_core.js" || { echo "FAIL: mf_core.js must define #lblZramStatus"; exit 1; }
 
 echo "PASS: UI build verification passed."
 
