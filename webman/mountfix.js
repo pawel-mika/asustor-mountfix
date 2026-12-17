@@ -2715,7 +2715,7 @@ Ext.define('AS.ARC.apps.MountFix.core', {
                 {
                     xtype: 'fieldset',
                     title: 'Options',
-                    height: 146,
+                    height: 168,
                     layout: {
                         type: 'vbox',
                         align: 'stretch',
@@ -2789,7 +2789,7 @@ Ext.define('AS.ARC.apps.MountFix.core', {
                         },
                         {
                             xtype: 'container',
-                            height: 28,
+                            height: 32,
                             margin: '6 0 0 0',
                             layout: {
                                 type: 'hbox',
@@ -2801,10 +2801,11 @@ Ext.define('AS.ARC.apps.MountFix.core', {
                                     itemId: 'cmbZramSwap',
                                     name: 'zramSwapSizeMb',
                                     fieldLabel: 'ZRAM swap',
-                                    labelWidth: 80,
-                                    width: 220,
+                                    labelWidth: 85,
+                                    width: 230,
                                     editable: false,
                                     forceSelection: true,
+                                    triggerAction: 'all',
                                     queryMode: 'local',
                                     displayField: 'label',
                                     valueField: 'value',
@@ -2825,7 +2826,7 @@ Ext.define('AS.ARC.apps.MountFix.core', {
                                     itemId: 'lblZramStatus',
                                     flex: 1,
                                     margin: '0 0 0 12',
-                                    style: 'color: #666; font-size: 11px; line-height: 22px;',
+                                    style: 'color: #666; font-size: 11px; line-height: 30px;',
                                     html: '',
                                 },
                             ],
