@@ -1333,5 +1333,18 @@ CFG_SET_FAIL=$(assert_cgi_json "$(
 )" "config.cgi?act=set zram low-RAM error")
 jq -e '.success == false and (.error | length > 0)' >/dev/null <<<"$CFG_SET_FAIL" || \
     fail "Expected success: false on low-RAM zram disable failure, got: $CFG_SET_FAIL"
+jq -e '.zramSwapSizeMb == 2048' "$ZRAM_TEST_DIR/etc/mountfix.conf" >/dev/null || \
+    fail "Failed apply_zram_swap must roll back mountfix.conf to previous zramSwapSizeMb=2048, got: $(cat "$ZRAM_TEST_DIR/etc/mountfix.conf")"
+
+# 18h. common.sh includes /sbin and /usr/sbin on PATH for swap tools
+COMMON_PATH=$(sh -c 'PATH="/usr/bin:/bin"; . "$1/webman/scripts/common.sh"; printf "%s" "$PATH"' _ "$REPO_ROOT")
+case ":$COMMON_PATH:" in
+    *:/sbin:*) ;;
+    *) fail "webman/scripts/common.sh must include /sbin in PATH, got: $COMMON_PATH" ;;
+esac
+case ":$COMMON_PATH:" in
+    *:/usr/sbin:*) ;;
+    *) fail "webman/scripts/common.sh must include /usr/sbin in PATH, got: $COMMON_PATH" ;;
+esac
 
 echo "PASS: All shared library, F14 protection, url_decode, JSON helper, CGI hardening, F13 NVMe/df, F3, batched du, two-tier cache, early-boot jq fallback, POST-only, and ZRAM config/CGI tests passed."

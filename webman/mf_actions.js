@@ -378,7 +378,7 @@ Ext.define('AS.ARC.apps.MountFix.Actions', {
             return opt.value === 0 || opt.value <= maxAllowed;
         });
 
-        var targetVal = Number(configuredMb) || 0;
+        var targetVal = zramInfo.supported ? Number(configuredMb) || 0 : 0;
         var hasTarget = filtered.some(function (opt) {
             return opt.value === targetVal;
         });
@@ -431,7 +431,8 @@ Ext.define('AS.ARC.apps.MountFix.Actions', {
         var sysctlChk = page.win.down('#chkSysctlTuning');
         values.enableSysctlTuning = !!(sysctlChk && sysctlChk.getValue && sysctlChk.getValue());
         var zramCmb = page.win.down('#cmbZramSwap');
-        values.zramSwapSizeMb = Number(zramCmb && zramCmb.getValue ? zramCmb.getValue() : 0) || 0;
+        var zramDisabled = !!(zramCmb && zramCmb.isDisabled && zramCmb.isDisabled());
+        values.zramSwapSizeMb = zramDisabled ? 0 : Number(zramCmb && zramCmb.getValue ? zramCmb.getValue() : 0) || 0;
         // 2. Grid (applications)
         var grid = page.win.down('#appGrid');
         values.selectedApps = grid

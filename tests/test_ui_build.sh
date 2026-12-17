@@ -1061,14 +1061,15 @@ const makeZramPage = (comboVal) => {
     return page;
 };
 
-// Unsupported ZRAM disables #cmbZramSwap and shows reason
+// Unsupported ZRAM disables #cmbZramSwap, resets value to 0 even if config had 2048, and shows reason
 p = makeZramPage(0);
 p.setMfConfig({
-    config: { targetVolume: '/volume2', selectedApps: [], zramSwapSizeMb: 0 },
+    config: { targetVolume: '/volume2', selectedApps: [], zramSwapSizeMb: 2048 },
     apps: [],
     zram: { supported: false, active: false, sizeMb: 0, usedMb: 0, maxAllowedMb: 2048, reason: 'zram kernel module not found' },
 });
 assert.strictEqual(zramDisabled, true, '#cmbZramSwap must be disabled when zram.supported is false');
+assert.strictEqual(zramSelectedVal, 0, '#cmbZramSwap must clamp value to 0 when unsupported so Apply is not deadlocked');
 assert(zramStatusHtml.includes('Unavailable: zram kernel module not found'), 'Expected unavailable reason in #lblZramStatus, got: ' + zramStatusHtml);
 
 // Supported ZRAM filters options > maxAllowedMb, suspends/resumes events, selects configured value, renders Active status
@@ -1107,6 +1108,7 @@ grep -q "Math.floor(vw \* 0.8)" "webman/mf_core.js" || { echo "FAIL: mf_core.js 
 grep -q "itemId: 'btnDwExport'" "webman/mf_diskwatch.js" || { echo "FAIL: mf_diskwatch.js must define #btnDwExport"; exit 1; }
 grep -q "itemId: 'cmbZramSwap'" "webman/mf_core.js" || { echo "FAIL: mf_core.js must define #cmbZramSwap"; exit 1; }
 grep -q "itemId: 'lblZramStatus'" "webman/mf_core.js" || { echo "FAIL: mf_core.js must define #lblZramStatus"; exit 1; }
+awk '/title: '\''Options'\''/,/itemId: '\''cmbZramSwap'\''/' webman/mf_core.js | grep -q "height:" || { echo "FAIL: Options fieldset / ZRAM row must declare explicit height per ADM-UI-GUIDELINES.md"; exit 1; }
 
 echo "PASS: UI build verification passed."
 

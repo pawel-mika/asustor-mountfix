@@ -60,11 +60,24 @@ elif [ "$ACTION" = "set" ]; then
     require_post_method
     POST_DATA=$(cat)
 
+    CFG_DIR="${MF_CONFIG_DIR:-$(dirname "${CONFIG_FILE:-/usr/local/AppCentral/MountFix/etc/mountfix.conf}")}"
+    CFG_PATH="$CFG_DIR/mountfix.conf"
+    MOUNTS_PATH="$CFG_DIR/mounts.list"
+    CFG_SNAP="${CFG_PATH}.pre_zram.$$"
+    MOUNTS_SNAP="${MOUNTS_PATH}.pre_zram.$$"
+    HAD_CFG=0
+    HAD_MOUNTS=0
+    if [ -f "$CFG_PATH" ]; then
+        cp "$CFG_PATH" "$CFG_SNAP" 2>/dev/null && HAD_CFG=1
+    fi
+    if [ -f "$MOUNTS_PATH" ]; then
+        cp "$MOUNTS_PATH" "$MOUNTS_SNAP" 2>/dev/null && HAD_MOUNTS=1
+    fi
+
     if save_mountfix_config "$POST_DATA"; then
-        CFG_PATH="${MF_CONFIG_DIR:+${MF_CONFIG_DIR}/mountfix.conf}"
-        [ -z "$CFG_PATH" ] && CFG_PATH="${CONFIG_FILE:-/usr/local/AppCentral/MountFix/etc/mountfix.conf}"
         ZRAM_TARGET_MB=$(get_zram_swap_size_mb "$CFG_PATH")
         if ZRAM_OUT=$(apply_zram_swap "$ZRAM_TARGET_MB" 2>&1); then
+            rm -f "$CFG_SNAP" "$MOUNTS_SNAP"
             ZRAM_STATUS=$(get_zram_status_json)
             if [ -n "$ZRAM_OUT" ]; then
                 ZRAM_WARN_ESC=$(json_escape "$ZRAM_OUT")
@@ -73,9 +86,21 @@ elif [ "$ACTION" = "set" ]; then
                 send_response true "\"msg\": \"Settings saved\", \"zram\": $ZRAM_STATUS"
             fi
         else
+            # Roll back config and mounts.list so disk stays in sync with live swap on failure
+            if [ "$HAD_CFG" -eq 1 ] && [ -f "$CFG_SNAP" ]; then
+                mv "$CFG_SNAP" "$CFG_PATH" 2>/dev/null || true
+            else
+                rm -f "$CFG_PATH" "$CFG_SNAP"
+            fi
+            if [ "$HAD_MOUNTS" -eq 1 ] && [ -f "$MOUNTS_SNAP" ]; then
+                mv "$MOUNTS_SNAP" "$MOUNTS_PATH" 2>/dev/null || true
+            else
+                rm -f "$MOUNTS_PATH" "$MOUNTS_SNAP"
+            fi
             send_json_error "${ZRAM_OUT:-Failed to apply ZRAM swap}"
         fi
     else
+        rm -f "$CFG_SNAP" "$MOUNTS_SNAP"
         send_json_error "Failed to save config"
     fi
 else

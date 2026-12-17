@@ -373,4 +373,48 @@ echo "$json_unsup" | jq -e '
     (.reason | length > 0)
 ' >/dev/null || fail "Unexpected unsupported status JSON: $json_unsup"
 
+# ---------------------------------------------------------------------------
+# Test 10: inactive zram0 with stale non-zero disksize writes 1 to reset first
+# ---------------------------------------------------------------------------
+echo "Test 10: apply_zram_swap resets inactive zram0 when stale disksize > 0..."
+ENV10="$TMP_DIR/env10"
+setup_mock_env "$ENV10"
+mkdir -p "$ENV10/sys_block/zram0"
+echo "536870912" > "$ENV10/sys_block/zram0/disksize"
+: > "$ENV10/sys_block/zram0/reset"
+write_meminfo "$ENV10/meminfo" 8388608 4000000
+write_swaps "$ENV10/swaps" "/dev/md126                              partition       2095096 0       -2"
+
+SYS_BLOCK_ROOT="$ENV10/sys_block" \
+SYS_ZRAM_CONTROL="$ENV10/no_control" \
+ZRAM_MODULE_PATH="$ENV10/modules/zram.ko" \
+ZRAM_DEV="/dev/zram0" \
+PROC_MEMINFO="$ENV10/meminfo" \
+PROC_SWAPS="$ENV10/swaps" \
+INSMOD_BIN="$ENV10/bin/insmod" \
+MODPROBE_BIN="$ENV10/bin/modprobe" \
+MKSWAP_BIN="$ENV10/bin/mkswap" \
+SWAPON_BIN="$ENV10/bin/swapon" \
+SWAPOFF_BIN="$ENV10/bin/swapoff" \
+sh -c '. "$1/CONTROL/lib.sh"; apply_zram_swap 1024' _ "$REPO_ROOT"
+
+assert_eq "$(cat "$ENV10/sys_block/zram0/reset")" "1" "inactive stale zram0 must write 1 to reset before disksize"
+assert_eq "$(cat "$ENV10/sys_block/zram0/disksize")" "1073741824" "zram0/disksize updated after reset"
+
+# ---------------------------------------------------------------------------
+# Test 11: bare ZRAM tool names resolve via ZRAM_SBIN_DIRS when PATH lacks /sbin
+# ---------------------------------------------------------------------------
+echo "Test 11: detect_zram_support resolves bare swap tools from sbin fallback dirs..."
+ENV11="$TMP_DIR/env11"
+setup_mock_env "$ENV11"
+# Minimal PATH containing only basic shell utils (no ENV11/bin, no /sbin)
+if ! PATH="/usr/bin:/bin" \
+     ZRAM_SBIN_DIRS="$ENV11/bin" \
+     SYS_BLOCK_ROOT="$ENV11/sys_block" \
+     SYS_ZRAM_CONTROL="$ENV11/no_control" \
+     ZRAM_MODULE_PATH="$ENV11/modules/zram.ko" \
+     sh -c '. "$1/CONTROL/lib.sh"; detect_zram_support' _ "$REPO_ROOT"; then
+    fail "detect_zram_support must resolve mkswap/swapon/swapoff from ZRAM_SBIN_DIRS"
+fi
+
 echo "ALL ZRAM TESTS PASSED"

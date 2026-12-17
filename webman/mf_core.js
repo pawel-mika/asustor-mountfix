@@ -232,6 +232,11 @@ Ext.define('AS.ARC.apps.MountFix.core', {
                 {
                     xtype: 'fieldset',
                     title: 'Options',
+                    height: 146,
+                    layout: {
+                        type: 'vbox',
+                        align: 'stretch',
+                    },
                     items: [
                         {
                             xtype: 'fieldcontainer',
@@ -301,6 +306,7 @@ Ext.define('AS.ARC.apps.MountFix.core', {
                         },
                         {
                             xtype: 'container',
+                            height: 28,
                             margin: '6 0 0 0',
                             layout: {
                                 type: 'hbox',
