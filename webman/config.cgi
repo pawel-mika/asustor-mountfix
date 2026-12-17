@@ -43,11 +43,14 @@ if [ "$ACTION" = "get" ]; then
     [ -z "$APP_VERSION" ] && APP_VERSION="unknown"
     APP_VERSION_ESC=$(json_escape "$APP_VERSION")
 
+    ZRAM_STATUS=$(get_zram_status_json)
+
     RESPONSE_DATA=$(cat <<EOF
         "config": $CURRENT_CONFIG,
         "apps": $APPS_JSON,
         "volumes": [$VOLUMES],
-        "version": "$APP_VERSION_ESC"
+        "version": "$APP_VERSION_ESC",
+        "zram": $ZRAM_STATUS
 EOF
 )
 
@@ -58,7 +61,20 @@ elif [ "$ACTION" = "set" ]; then
     POST_DATA=$(cat)
 
     if save_mountfix_config "$POST_DATA"; then
-        send_response true '"msg": "Settings saved"'
+        CFG_PATH="${MF_CONFIG_DIR:+${MF_CONFIG_DIR}/mountfix.conf}"
+        [ -z "$CFG_PATH" ] && CFG_PATH="${CONFIG_FILE:-/usr/local/AppCentral/MountFix/etc/mountfix.conf}"
+        ZRAM_TARGET_MB=$(get_zram_swap_size_mb "$CFG_PATH")
+        if ZRAM_OUT=$(apply_zram_swap "$ZRAM_TARGET_MB" 2>&1); then
+            ZRAM_STATUS=$(get_zram_status_json)
+            if [ -n "$ZRAM_OUT" ]; then
+                ZRAM_WARN_ESC=$(json_escape "$ZRAM_OUT")
+                send_response true "\"msg\": \"Settings saved\", \"zram\": $ZRAM_STATUS, \"zramWarning\": \"$ZRAM_WARN_ESC\""
+            else
+                send_response true "\"msg\": \"Settings saved\", \"zram\": $ZRAM_STATUS"
+            fi
+        else
+            send_json_error "${ZRAM_OUT:-Failed to apply ZRAM swap}"
+        fi
     else
         send_json_error "Failed to save config"
     fi

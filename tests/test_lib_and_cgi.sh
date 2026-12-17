@@ -296,7 +296,7 @@ fi
 )
 
 ls "$SAVE_ETC"/mountfix.conf.bak_* >/dev/null 2>&1 || fail "Expected backup after valid save_mountfix_config"
-jq -e '. == {"targetVolume":"/volume2","selectedApps":[{"name":"docker-ce"},{"name":"entware","enabled":false}],"enableSysctlTuning":false}' "$SAVE_ETC/mountfix.conf" >/dev/null || \
+jq -e '. == {"targetVolume":"/volume2","selectedApps":[{"name":"docker-ce"},{"name":"entware","enabled":false}],"enableSysctlTuning":false,"zramSwapSizeMb":0}' "$SAVE_ETC/mountfix.conf" >/dev/null || \
     fail "Normalized mountfix.conf mismatch: $(cat "$SAVE_ETC/mountfix.conf")"
 grep -qxF "/volume2/AppCentral/docker-ce:$SAVE_VOL1/.@plugins/AppCentral/docker-ce" "$SAVE_ETC/mounts.list" || \
     fail "mounts.list mismatch after save_mountfix_config: $(cat "$SAVE_ETC/mounts.list")"
@@ -562,7 +562,7 @@ CFG_POST_RAW=$(
 CFG_POST_BODY=$(assert_cgi_json "$CFG_POST_RAW" "config.cgi POST set stdin preservation")
 jq -e '.success == true and .msg == "Settings saved"' >/dev/null <<<"$CFG_POST_BODY" || \
     fail "config.cgi POST set failed (stdin consumed or env leaked into require_adm_session): $CFG_POST_BODY"
-jq -e '. == {"targetVolume":"/volume2","selectedApps":[{"name":"docker-ce"},{"name":"entware","enabled":false}],"enableSysctlTuning":false}' "$CGI_ETC/mountfix.conf" >/dev/null || \
+jq -e '. == {"targetVolume":"/volume2","selectedApps":[{"name":"docker-ce"},{"name":"entware","enabled":false}],"enableSysctlTuning":false,"zramSwapSizeMb":0}' "$CGI_ETC/mountfix.conf" >/dev/null || \
     fail "config.cgi POST set did not persist full POST body: $(cat "$CGI_ETC/mountfix.conf")"
 
 # ---------------------------------------------------------------------------
@@ -1156,4 +1156,182 @@ VAL_NO_JQ=$(assert_cgi_json "$(
 jq -e '.success == true and ([.apps[] | select(.name == "docker-ce" and .configured == true)] | length == 1)' >/dev/null <<<"$VAL_NO_JQ" || \
     fail "validate.cgi must fall back to mounts.list when jq is unavailable, got: $VAL_NO_JQ"
 
-echo "PASS: All shared library, F14 protection, url_decode, JSON helper, CGI hardening, F13 NVMe/df, F3, batched du, two-tier cache, early-boot jq fallback, and POST-only tests passed."
+# ---------------------------------------------------------------------------
+# 18. ZRAM config schema validation & config.cgi runtime apply
+# ---------------------------------------------------------------------------
+echo "Test 18: ZRAM config schema validation and config.cgi get/set integration..."
+ZRAM_TEST_DIR="$TMP_DIR/zram_cgi_test"
+mkdir -p "$ZRAM_TEST_DIR/etc" "$ZRAM_TEST_DIR/bin" "$ZRAM_TEST_DIR/sys_block" "$ZRAM_TEST_DIR/modules"
+touch "$ZRAM_TEST_DIR/modules/zram.ko"
+: > "$ZRAM_TEST_DIR/calls.log"
+
+cat > "$ZRAM_TEST_DIR/bin/insmod" <<EOF
+#!/bin/sh
+echo "insmod \$*" >> "$ZRAM_TEST_DIR/calls.log"
+mkdir -p "$ZRAM_TEST_DIR/sys_block/zram0"
+: > "$ZRAM_TEST_DIR/sys_block/zram0/disksize"
+: > "$ZRAM_TEST_DIR/sys_block/zram0/reset"
+exit 0
+EOF
+cat > "$ZRAM_TEST_DIR/bin/mkswap" <<EOF
+#!/bin/sh
+echo "mkswap \$*" >> "$ZRAM_TEST_DIR/calls.log"
+exit 0
+EOF
+cat > "$ZRAM_TEST_DIR/bin/swapon" <<EOF
+#!/bin/sh
+echo "swapon \$*" >> "$ZRAM_TEST_DIR/calls.log"
+if [ "\$1" = "-p" ]; then
+    printf '/dev/zram0\t\tpartition\t2097148\t0\t100\n' >> "$ZRAM_TEST_DIR/swaps"
+fi
+exit 0
+EOF
+cat > "$ZRAM_TEST_DIR/bin/swapoff" <<EOF
+#!/bin/sh
+echo "swapoff \$*" >> "$ZRAM_TEST_DIR/calls.log"
+exit 0
+EOF
+chmod +x "$ZRAM_TEST_DIR/bin/"*
+
+# 18a. load_mountfix_config default includes zramSwapSizeMb: 0
+DEF_CFG=$(CONFIG_FILE="$ZRAM_TEST_DIR/etc/nonexistent.conf" sh -c '. "$1/webman/scripts/common.sh"; load_mountfix_config' _ "$REPO_ROOT")
+jq -e '.zramSwapSizeMb == 0' >/dev/null <<<"$DEF_CFG" || fail "Default load_mountfix_config missing zramSwapSizeMb: 0, got: $DEF_CFG"
+
+# 18b. save_mountfix_config accepts valid values & defaults missing to 0
+for sz in 0 512 1024 2048 4096; do
+    PAYLOAD="{\"targetVolume\":\"/volume2\",\"selectedApps\":[],\"enableSysctlTuning\":false,\"zramSwapSizeMb\":$sz}"
+    MF_CONFIG_DIR="$ZRAM_TEST_DIR/etc" CONFIG_FILE="$ZRAM_TEST_DIR/etc/mountfix.conf" \
+        sh -c '. "$1/webman/scripts/common.sh"; save_mountfix_config "$2"' _ "$REPO_ROOT" "$PAYLOAD" || \
+        fail "save_mountfix_config rejected valid zramSwapSizeMb=$sz"
+    jq -e ".zramSwapSizeMb == $sz" "$ZRAM_TEST_DIR/etc/mountfix.conf" >/dev/null || \
+        fail "Saved config missing zramSwapSizeMb=$sz"
+done
+
+# Missing zramSwapSizeMb defaults to 0
+MF_CONFIG_DIR="$ZRAM_TEST_DIR/etc" CONFIG_FILE="$ZRAM_TEST_DIR/etc/mountfix.conf" \
+    sh -c '. "$1/webman/scripts/common.sh"; save_mountfix_config "$2"' _ "$REPO_ROOT" \
+    '{"targetVolume":"/volume2","selectedApps":[],"enableSysctlTuning":false}' || \
+    fail "save_mountfix_config rejected backward-compatible config without zramSwapSizeMb"
+jq -e '.zramSwapSizeMb == 0' "$ZRAM_TEST_DIR/etc/mountfix.conf" >/dev/null || \
+    fail "Missing zramSwapSizeMb did not default to 0"
+
+# 18c. save_mountfix_config rejects invalid values
+for bad_val in '3000' '"2048"' '-512' 'true'; do
+    BAD_PAYLOAD="{\"targetVolume\":\"/volume2\",\"selectedApps\":[],\"enableSysctlTuning\":false,\"zramSwapSizeMb\":$bad_val}"
+    if MF_CONFIG_DIR="$ZRAM_TEST_DIR/etc" CONFIG_FILE="$ZRAM_TEST_DIR/etc/mountfix.conf" \
+        sh -c '. "$1/webman/scripts/common.sh"; save_mountfix_config "$2"' _ "$REPO_ROOT" "$BAD_PAYLOAD" 2>/dev/null; then
+        fail "save_mountfix_config must reject invalid zramSwapSizeMb=$bad_val"
+    fi
+done
+
+# 18d. config.cgi?act=get returns zram status object
+printf 'MemTotal:       16777216 kB\nMemAvailable:   8000000 kB\n' > "$ZRAM_TEST_DIR/meminfo"
+printf 'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n' > "$ZRAM_TEST_DIR/swaps"
+
+CFG_GET_ZRAM=$(assert_cgi_json "$(
+    INSTALLED_APPS_JSON="$BOOT_INSTALLED" \
+    CONFIG_FILE="$ZRAM_TEST_DIR/etc/mountfix.conf" \
+    MF_CONFIG_DIR="$ZRAM_TEST_DIR/etc" \
+    QUERY_STRING="$VALID_SID&act=get" \
+    ADM_AUTH_CGI="$MOCK_ADM_AUTH" \
+    MOUNTFIX_LIB_SH="$REPO_ROOT/CONTROL/lib.sh" \
+    SYS_BLOCK_ROOT="$ZRAM_TEST_DIR/sys_block" \
+    SYS_ZRAM_CONTROL="$ZRAM_TEST_DIR/no_control" \
+    ZRAM_MODULE_PATH="$ZRAM_TEST_DIR/modules/zram.ko" \
+    ZRAM_DEV="/dev/zram0" \
+    PROC_MEMINFO="$ZRAM_TEST_DIR/meminfo" \
+    PROC_SWAPS="$ZRAM_TEST_DIR/swaps" \
+    MKSWAP_BIN="$ZRAM_TEST_DIR/bin/mkswap" \
+    SWAPON_BIN="$ZRAM_TEST_DIR/bin/swapon" \
+    SWAPOFF_BIN="$ZRAM_TEST_DIR/bin/swapoff" \
+    sh "$REPO_ROOT/webman/config.cgi"
+)" "config.cgi?act=get zram status")
+jq -e '
+    .success == true and
+    .zram.supported == true and
+    .zram.active == false and
+    .zram.sizeMb == 0 and
+    .zram.usedMb == 0 and
+    .zram.maxAllowedMb == 4096 and
+    .zram.reason == ""
+' >/dev/null <<<"$CFG_GET_ZRAM" || fail "Unexpected config.cgi?act=get zram payload: $CFG_GET_ZRAM"
+
+# 18e. config.cgi?act=set persists zramSwapSizeMb=2048 and activates zram0
+CFG_SET_ZRAM=$(assert_cgi_json "$(
+    printf '{"targetVolume":"/volume2","selectedApps":[],"enableSysctlTuning":false,"zramSwapSizeMb":2048}' | \
+    REQUEST_METHOD="POST" \
+    CONFIG_FILE="$ZRAM_TEST_DIR/etc/mountfix.conf" \
+    MF_CONFIG_DIR="$ZRAM_TEST_DIR/etc" \
+    QUERY_STRING="$VALID_SID&act=set" \
+    ADM_AUTH_CGI="$MOCK_ADM_AUTH" \
+    MOUNTFIX_LIB_SH="$REPO_ROOT/CONTROL/lib.sh" \
+    SYS_BLOCK_ROOT="$ZRAM_TEST_DIR/sys_block" \
+    SYS_ZRAM_CONTROL="$ZRAM_TEST_DIR/no_control" \
+    ZRAM_MODULE_PATH="$ZRAM_TEST_DIR/modules/zram.ko" \
+    ZRAM_DEV="/dev/zram0" \
+    PROC_MEMINFO="$ZRAM_TEST_DIR/meminfo" \
+    PROC_SWAPS="$ZRAM_TEST_DIR/swaps" \
+    INSMOD_BIN="$ZRAM_TEST_DIR/bin/insmod" \
+    MKSWAP_BIN="$ZRAM_TEST_DIR/bin/mkswap" \
+    SWAPON_BIN="$ZRAM_TEST_DIR/bin/swapon" \
+    SWAPOFF_BIN="$ZRAM_TEST_DIR/bin/swapoff" \
+    sh "$REPO_ROOT/webman/config.cgi"
+)" "config.cgi?act=set zram 2048")
+jq -e '.success == true and .zram.active == true and .zram.sizeMb == 2048' >/dev/null <<<"$CFG_SET_ZRAM" || \
+    fail "Unexpected config.cgi?act=set response: $CFG_SET_ZRAM"
+grep -q '^swapon -p 100 /dev/zram0$' "$ZRAM_TEST_DIR/calls.log" || \
+    fail "Expected config.cgi?act=set to activate zram0"
+
+# 18f. config.cgi?act=set returns zramWarning on non-fatal HDD flush skip
+printf 'MemTotal:       16777216 kB\nMemAvailable:   1600000 kB\n' > "$ZRAM_TEST_DIR/meminfo"
+printf 'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n/dev/zram0\t\tpartition\t2097148\t0\t100\n/dev/md126\t\tpartition\t2095096\t1500000\t-2\n' > "$ZRAM_TEST_DIR/swaps"
+CFG_SET_WARN=$(assert_cgi_json "$(
+    printf '{"targetVolume":"/volume2","selectedApps":[],"enableSysctlTuning":false,"zramSwapSizeMb":2048}' | \
+    REQUEST_METHOD="POST" \
+    CONFIG_FILE="$ZRAM_TEST_DIR/etc/mountfix.conf" \
+    MF_CONFIG_DIR="$ZRAM_TEST_DIR/etc" \
+    QUERY_STRING="$VALID_SID&act=set" \
+    ADM_AUTH_CGI="$MOCK_ADM_AUTH" \
+    MOUNTFIX_LIB_SH="$REPO_ROOT/CONTROL/lib.sh" \
+    SYS_BLOCK_ROOT="$ZRAM_TEST_DIR/sys_block" \
+    SYS_ZRAM_CONTROL="$ZRAM_TEST_DIR/no_control" \
+    ZRAM_MODULE_PATH="$ZRAM_TEST_DIR/modules/zram.ko" \
+    ZRAM_DEV="/dev/zram0" \
+    PROC_MEMINFO="$ZRAM_TEST_DIR/meminfo" \
+    PROC_SWAPS="$ZRAM_TEST_DIR/swaps" \
+    INSMOD_BIN="$ZRAM_TEST_DIR/bin/insmod" \
+    MKSWAP_BIN="$ZRAM_TEST_DIR/bin/mkswap" \
+    SWAPON_BIN="$ZRAM_TEST_DIR/bin/swapon" \
+    SWAPOFF_BIN="$ZRAM_TEST_DIR/bin/swapoff" \
+    sh "$REPO_ROOT/webman/config.cgi"
+)" "config.cgi?act=set zram warning")
+jq -e '.success == true and (.zramWarning | length > 0)' >/dev/null <<<"$CFG_SET_WARN" || \
+    fail "Expected zramWarning on low-RAM HDD flush skip, got: $CFG_SET_WARN"
+
+# 18g. config.cgi?act=set returns success: false when apply_zram_swap fails due to low RAM
+printf 'MemTotal:       8388608 kB\nMemAvailable:   600000 kB\n' > "$ZRAM_TEST_DIR/meminfo"
+printf 'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n/dev/zram0\t\tpartition\t2097148\t200000\t100\n' > "$ZRAM_TEST_DIR/swaps"
+CFG_SET_FAIL=$(assert_cgi_json "$(
+    printf '{"targetVolume":"/volume2","selectedApps":[],"enableSysctlTuning":false,"zramSwapSizeMb":0}' | \
+    REQUEST_METHOD="POST" \
+    CONFIG_FILE="$ZRAM_TEST_DIR/etc/mountfix.conf" \
+    MF_CONFIG_DIR="$ZRAM_TEST_DIR/etc" \
+    QUERY_STRING="$VALID_SID&act=set" \
+    ADM_AUTH_CGI="$MOCK_ADM_AUTH" \
+    MOUNTFIX_LIB_SH="$REPO_ROOT/CONTROL/lib.sh" \
+    SYS_BLOCK_ROOT="$ZRAM_TEST_DIR/sys_block" \
+    SYS_ZRAM_CONTROL="$ZRAM_TEST_DIR/no_control" \
+    ZRAM_MODULE_PATH="$ZRAM_TEST_DIR/modules/zram.ko" \
+    ZRAM_DEV="/dev/zram0" \
+    PROC_MEMINFO="$ZRAM_TEST_DIR/meminfo" \
+    PROC_SWAPS="$ZRAM_TEST_DIR/swaps" \
+    INSMOD_BIN="$ZRAM_TEST_DIR/bin/insmod" \
+    MKSWAP_BIN="$ZRAM_TEST_DIR/bin/mkswap" \
+    SWAPON_BIN="$ZRAM_TEST_DIR/bin/swapon" \
+    SWAPOFF_BIN="$ZRAM_TEST_DIR/bin/swapoff" \
+    sh "$REPO_ROOT/webman/config.cgi"
+)" "config.cgi?act=set zram low-RAM error")
+jq -e '.success == false and (.error | length > 0)' >/dev/null <<<"$CFG_SET_FAIL" || \
+    fail "Expected success: false on low-RAM zram disable failure, got: $CFG_SET_FAIL"
+
+echo "PASS: All shared library, F14 protection, url_decode, JSON helper, CGI hardening, F13 NVMe/df, F3, batched du, two-tier cache, early-boot jq fallback, POST-only, and ZRAM config/CGI tests passed."

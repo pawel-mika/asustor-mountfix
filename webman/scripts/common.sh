@@ -149,7 +149,7 @@ load_mountfix_config() {
     if [ -f "$config_file" ]; then
         cat "$config_file"
     else
-        echo '{"targetVolume": "", "selectedApps": [], "enableSysctlTuning": false}'
+        echo '{"targetVolume": "", "selectedApps": [], "enableSysctlTuning": false, "zramSwapSizeMb": 0}'
     fi
 }
 
@@ -163,7 +163,7 @@ save_mountfix_config() {
     local config_file="$config_dir/$config_filename"
     local max_backups=5
     local post_data="${1:-}"
-    local jq_bin target_vol_sentinel target_vol normalized_apps enable_sysctl tmp_file
+    local jq_bin target_vol_sentinel target_vol normalized_apps enable_sysctl zram_swap_mb tmp_file
 
     jq_bin=$(find_jq) || {
         echo "Error: jq not found; cannot validate or save configuration" >&2
@@ -174,6 +174,10 @@ save_mountfix_config() {
         (type == "object") and
         ((.targetVolume | type) == "string") and
         ((.enableSysctlTuning == null) or ((.enableSysctlTuning | type) == "boolean")) and
+        ((.zramSwapSizeMb == null) or (
+            ((.zramSwapSizeMb | type) == "number") and
+            (.zramSwapSizeMb == 0 or .zramSwapSizeMb == 512 or .zramSwapSizeMb == 1024 or .zramSwapSizeMb == 2048 or .zramSwapSizeMb == 4096)
+        )) and
         (
             (.selectedApps == null) or
             (
@@ -220,12 +224,15 @@ save_mountfix_config() {
     enable_sysctl=$(printf '%s' "$post_data" | "$jq_bin" -r '
         if .enableSysctlTuning == true then "true" else "false" end
     ') || return 1
+    zram_swap_mb=$(printf '%s' "$post_data" | "$jq_bin" -r '
+        .zramSwapSizeMb // 0
+    ') || return 1
 
     [ -d "$config_dir" ] || mkdir -p "$config_dir"
 
     tmp_file="${config_file}.tmp.$$"
-    if ! "$jq_bin" -n --arg vol "$target_vol" --argjson apps "$normalized_apps" --argjson sysctl "$enable_sysctl" \
-        '{targetVolume: $vol, selectedApps: $apps, enableSysctlTuning: $sysctl}' > "$tmp_file"; then
+    if ! "$jq_bin" -n --arg vol "$target_vol" --argjson apps "$normalized_apps" --argjson sysctl "$enable_sysctl" --argjson zram "$zram_swap_mb" \
+        '{targetVolume: $vol, selectedApps: $apps, enableSysctlTuning: $sysctl, zramSwapSizeMb: $zram}' > "$tmp_file"; then
         rm -f "$tmp_file"
         return 1
     fi
