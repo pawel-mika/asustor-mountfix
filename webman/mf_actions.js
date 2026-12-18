@@ -1055,6 +1055,8 @@ Ext.define('AS.ARC.apps.MountFix.Actions', {
                     {
                         xtype: 'asPanelTop10',
                         border: false,
+                        autoScroll: true,
+                        bodyStyle: 'overflow-y: auto;',
                         html: summaryHtml,
                         listeners: {
                             afterrender: function (panel) {
@@ -1173,24 +1175,27 @@ Ext.define('AS.ARC.apps.MountFix.Actions', {
     showHelpDialog: function () {
         var page = this;
         var docUrl = page.helpDocUrl || 'https://github.com/pawel-mika/asustor-mountfix#readme';
+        var b = function (t) {
+            return '<span style="font-weight:700;">' + t + '</span>';
+        };
         var bodyHtml =
-            '<div style="font-size: 12px; line-height: 18px;">' +
-            '<b>Relocate an app (HDD &rarr; SSD):</b><br>' +
-            '1. Stop the app in AppCentral &rarr; 2. <b>Copy to target</b> &rarr; 3. <b>Mount</b> &rarr; 4. Start the app.<br><br>' +
-            '<b>Move back to HDD (SSD &rarr; HDD):</b><br>' +
-            '1. Stop the app in AppCentral &rarr; 2. <b>Unmount &amp; Sync-back</b> &rarr; 3. Start the app &rarr; 4. (Optional) once verified, stop the app and click <b>Delete target</b> to reclaim SSD space.<br><br>' +
-            '<b>Tweaks (CPU Frequency Governor &amp; Kernel Sysctl):</b><br>' +
-            'Use the <b>Tweaks</b> tab to tune CPU scaling and optional boot-time <code>sysctl</code> settings (changes take effect only when you click <b>Apply</b>):<br>' +
-            '&bull; <b>performance (ADM Default):</b> Keeps CPU cores near maximum clock speed at all times for lowest latency, with higher idle power/thermals.<br>' +
-            '&bull; <b>schedutil (Recommended):</b> Scheduler-driven scaling — lowers idle clocks and ramps to full turbo in sub-milliseconds under load.<br>' +
-            '&bull; <b>conservative:</b> Gradually steps clocks up and down for lowest dynamic power/heat, with slightly slower burst ramp-up.<br>' +
+            '<div style="font-size: 12px; line-height: 18px; padding-bottom: 8px;">' +
+            b('Relocate an app (HDD &rarr; SSD):') + '<br>' +
+            '1. Stop the app in AppCentral &rarr; 2. ' + b('Copy to target') + ' &rarr; 3. ' + b('Mount') + ' &rarr; 4. Start the app.<br><br>' +
+            b('Move back to HDD (SSD &rarr; HDD):') + '<br>' +
+            '1. Stop the app in AppCentral &rarr; 2. ' + b('Unmount &amp; Sync-back') + ' &rarr; 3. Start the app &rarr; 4. (Optional) once verified, stop the app and click ' + b('Delete target') + ' to reclaim SSD space.<br><br>' +
+            b('Tweaks (CPU Frequency Governor &amp; Kernel Sysctl):') + '<br>' +
+            'Use the ' + b('Tweaks') + ' tab to tune CPU scaling and optional boot-time <code>sysctl</code> settings (changes take effect only when you click ' + b('Apply') + '):<br>' +
+            '&bull; ' + b('performance (ADM Default):') + ' Keeps CPU cores near maximum clock speed at all times for lowest latency, with higher idle power/thermals.<br>' +
+            '&bull; ' + b('schedutil (Recommended):') + ' Scheduler-driven scaling — lowers idle clocks and ramps to full turbo in sub-milliseconds under load.<br>' +
+            '&bull; ' + b('conservative:') + ' Gradually steps clocks up and down for lowest dynamic power/heat, with slightly slower burst ramp-up.<br>' +
             '&bull; Kernel <code>sysctl</code> tuning is optional (off by default) and applies on boot only.<br><br>' +
-            '<b>HDD Monitor (also useful on HDD-only NAS):</b><br>' +
-            'Even without an SSD volume, you can use the <b>HDD Monitor</b> tab (read-only, all state in RAM <code>/tmp</code>) to see which processes, AppCentral packages, or network clients wake your mechanical drives from standby. Double-click any <b>Timeline</b> row for full event details, or use <b>Export</b> (JSON/CSV).<br><br>' +
-            '<b>Important safety rules:</b><br>' +
+            b('HDD Monitor (also useful on HDD-only NAS):') + '<br>' +
+            'Even without an SSD volume, you can use the ' + b('HDD Monitor') + ' tab (read-only, all state in RAM <code>/tmp</code>) to see which processes, AppCentral packages, or network clients wake your mechanical drives from standby. Double-click any ' + b('Timeline') + ' row for full event details, or use ' + b('Export') + ' (JSON/CSV).<br><br>' +
+            b('Important safety rules:') + '<br>' +
             '&bull; Always stop an application before copying, mounting, unmounting, syncing back, or deleting target data.<br>' +
-            '&bull; <b>Sync back</b> and overwriting an existing target use mirror mode (<code>--delete</code>).<br>' +
-            '&bull; <b>Delete target</b> previews SSD vs. HDD differences first and requires explicit confirmation.<br>' +
+            '&bull; ' + b('Sync back') + ' and overwriting an existing target use mirror mode (<code>--delete</code>).<br>' +
+            '&bull; ' + b('Delete target') + ' previews SSD vs. HDD differences first and requires explicit confirmation.<br>' +
             '&bull; Unmount all apps before uninstalling MountFix (uninstall is blocked while mounts are active).<br><br>' +
             '<a href="' + docUrl + '" target="_blank" rel="noopener noreferrer" style="color: #007dff; text-decoration: underline;">' +
             'Open full documentation on GitHub &rarr;</a>' +
@@ -1201,7 +1206,7 @@ Ext.define('AS.ARC.apps.MountFix.Actions', {
                 parentWin: page.win,
                 title: 'MountFix Quick Guide',
                 width: 660,
-                height: 500,
+                height: 540,
                 minWidth: 520,
                 minHeight: 320,
                 modal: true,
@@ -1209,6 +1214,8 @@ Ext.define('AS.ARC.apps.MountFix.Actions', {
                     {
                         xtype: 'asPanelTop10',
                         border: false,
+                        autoScroll: true,
+                        bodyStyle: 'overflow-y: auto;',
                         html: bodyHtml,
                     },
                 ],
