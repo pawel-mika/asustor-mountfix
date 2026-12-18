@@ -421,4 +421,132 @@ grep -q -- "-w vm.dirty_expire_centisecs=3000" "$SW_SYSCTL_LOG" || fail "default
 [ "$(cat "$MOCK_CGROUP/docker/memory.swappiness")" = "60" ] || fail "default restore must set docker cgroup swappiness to 60"
 [ "$(cat "$MOCK_CGROUP/docker/cid1/memory.swappiness")" = "60" ] || fail "default restore must set docker cid1 swappiness to 60"
 
+# ---------------------------------------------------------------------------
+# 9. save_mountfix_config & tweaks.cgi swappinessMode persistence, live apply, telemetry
+# ---------------------------------------------------------------------------
+echo "Test 9: save_mountfix_config and tweaks.cgi swappinessMode persistence, live apply, and telemetry..."
+SW_ISO_VOL1="$TMP_DIR/sw_iso_vol1"
+SW_ISO_ETC="$TMP_DIR/sw_iso_etc"
+mkdir -p "$SW_ISO_VOL1/.@plugins/AppCentral/demoapp" "$SW_ISO_ETC"
+printf '{"targetVolume":"/volume2","selectedApps":[{"name":"demoapp"}],"enableSysctlTuning":true,"swappinessMode":"emergency","cpuGovernor":"schedutil"}\n' > "$SW_ISO_ETC/mountfix.conf"
+
+# Saving from App Relocation (omitting swappinessMode) must preserve it
+(
+    export DIR_VOL1="$SW_ISO_VOL1"
+    export CONFIG_FILE="$SW_ISO_ETC/mountfix.conf"
+    export MF_CONFIG_DIR="$SW_ISO_ETC"
+    . "$REPO_ROOT/webman/scripts/common.sh"
+    save_mountfix_config '{"targetVolume":"/volume2","selectedApps":[]}'
+) || fail "save_mountfix_config failed when swappinessMode omitted"
+
+jq -e '.swappinessMode == "emergency" and .enableSysctlTuning == true and .cpuGovernor == "schedutil"' "$SW_ISO_ETC/mountfix.conf" >/dev/null \
+    || fail "save_mountfix_config clobbered swappinessMode: $(cat "$SW_ISO_ETC/mountfix.conf")"
+
+# Invalid swappinessMode must be rejected without modifying mountfix.conf
+for bad_sw_payload in \
+    '{"targetVolume":"/volume2","selectedApps":[],"swappinessMode":"zero"}' \
+    '{"targetVolume":"/volume2","selectedApps":[],"swappinessMode":123}'; do
+    if (
+        export DIR_VOL1="$SW_ISO_VOL1"
+        export CONFIG_FILE="$SW_ISO_ETC/mountfix.conf"
+        export MF_CONFIG_DIR="$SW_ISO_ETC"
+        . "$REPO_ROOT/webman/scripts/common.sh"
+        save_mountfix_config "$bad_sw_payload" 2>/dev/null
+    ); then
+        fail "save_mountfix_config accepted invalid swappinessMode: $bad_sw_payload"
+    fi
+done
+
+MOCK_VFS_PRESSURE="$TMP_DIR/vfs_cache_pressure"
+printf '100\n' > "$MOCK_VFS_PRESSURE"
+CGI_CGROUP="$TMP_DIR/cgi_cgroup"
+mkdir -p "$CGI_CGROUP/docker/c1" "$CGI_CGROUP/docker/c2"
+printf '0\n' > "$CGI_CGROUP/docker/memory.swappiness"
+printf '0\n' > "$CGI_CGROUP/docker/c1/memory.swappiness"
+printf '1\n' > "$CGI_CGROUP/docker/c2/memory.swappiness"
+
+CGI_SYSCTL_LOG="$TMP_DIR/cgi_sysctl.log"
+MOCK_CGI_SYSCTL="$TMP_DIR/mock_cgi_sysctl"
+cat > "$MOCK_CGI_SYSCTL" <<EOF
+#!/bin/sh
+echo "\$*" >> "$CGI_SYSCTL_LOG"
+exit 0
+EOF
+chmod +x "$MOCK_CGI_SYSCTL"
+
+SW_CGI_ETC="$TMP_DIR/sw_cgi_etc"
+mkdir -p "$SW_CGI_ETC"
+# Legacy config with enableSysctlTuning=true and no swappinessMode
+printf '{"targetVolume":"/volume2","selectedApps":[{"name":"docker-ce"}],"enableSysctlTuning":true,"cpuGovernor":"performance"}\n' > "$SW_CGI_ETC/mountfix.conf"
+
+run_sw_tweaks_cgi() {
+    local method="$1"
+    local qs="$2"
+    local body="${3:-}"
+    printf '%s' "$body" | \
+        REQUEST_METHOD="$method" \
+        QUERY_STRING="$qs" \
+        ADM_AUTH_CGI="$MOCK_ADM_AUTH" \
+        MOUNTFIX_WEBMAN_COMMON_SH="$REPO_ROOT/webman/scripts/common.sh" \
+        MOUNTFIX_LIB_SH="$REPO_ROOT/CONTROL/lib.sh" \
+        DIR_VOL1="$CGI_VOL1" \
+        CONFIG_FILE="$SW_CGI_ETC/mountfix.conf" \
+        MF_CONFIG_DIR="$SW_CGI_ETC" \
+        CPU_SYS_DIR="$CGI_CPU" \
+        PROC_SWAPPINESS_FILE="$MOCK_SWAPPINESS" \
+        PROC_VFS_CACHE_PRESSURE_FILE="$MOCK_VFS_PRESSURE" \
+        PROC_SWAPS_FILE="$MOCK_SWAPS" \
+        CGROUP_MEM_DIR="$CGI_CGROUP" \
+        SYSCTL_BIN="$MOCK_CGI_SYSCTL" \
+        sh "$REPO_ROOT/webman/tweaks.cgi" | sed '1,/^\r*$/d'
+}
+
+# GET resolves legacy enableSysctlTuning=true -> low_swap and returns vfsCachePressure + Docker cgroup counts
+OUT=$(run_sw_tweaks_cgi GET "act=get&sid=valid_admin_sid")
+jq -e '
+    .success == true and
+    .config.swappinessMode == "low_swap" and
+    .config.enableSysctlTuning == true and
+    .runtime.vfsCachePressure == "100" and
+    .runtime.dockerCgroupCount == 3 and
+    .runtime.dockerCgroupZeroCount == 2
+' >/dev/null <<<"$OUT" || fail "tweaks.cgi?act=get swappiness/telemetry mismatch: $OUT"
+
+# POST apply emergency: persists swappinessMode=emergency & enableSysctlTuning=true, applies sysctl + Docker cgroups=0
+: > "$CGI_SYSCTL_LOG"
+OUT=$(run_sw_tweaks_cgi POST "act=apply&sid=valid_admin_sid" '{"cpuGovernor":"schedutil","swappinessMode":"emergency"}')
+jq -e '
+    .success == true and
+    .config.swappinessMode == "emergency" and
+    .config.enableSysctlTuning == true and
+    .runtime.dockerCgroupCount == 3 and
+    .runtime.dockerCgroupZeroCount == 3
+' >/dev/null <<<"$OUT" || fail "tweaks.cgi?act=apply emergency failed: $OUT"
+grep -q -- "-w vm.swappiness=0" "$CGI_SYSCTL_LOG" || fail "apply emergency must set vm.swappiness=0"
+grep -q -- "-w vm.vfs_cache_pressure=100" "$CGI_SYSCTL_LOG" || fail "apply emergency must set vm.vfs_cache_pressure=100"
+[ "$(cat "$CGI_CGROUP/docker/c2/memory.swappiness")" = "0" ] || fail "apply emergency must sync docker c2 to 0"
+jq -e '.targetVolume == "/volume2" and .selectedApps == [{"name":"docker-ce"}] and .swappinessMode == "emergency" and .enableSysctlTuning == true' "$SW_CGI_ETC/mountfix.conf" >/dev/null \
+    || fail "apply emergency clobbered config: $(cat "$SW_CGI_ETC/mountfix.conf")"
+
+# POST apply transitioning emergency -> default restores ADM defaults
+: > "$CGI_SYSCTL_LOG"
+OUT=$(run_sw_tweaks_cgi POST "act=apply&sid=valid_admin_sid" '{"cpuGovernor":"schedutil","swappinessMode":"default"}')
+jq -e '.success == true and .config.swappinessMode == "default" and .config.enableSysctlTuning == false' >/dev/null <<<"$OUT" \
+    || fail "tweaks.cgi?act=apply default transition failed: $OUT"
+grep -q -- "-w vm.swappiness=60" "$CGI_SYSCTL_LOG" || fail "transition to default must restore vm.swappiness=60"
+[ "$(cat "$CGI_CGROUP/docker/c2/memory.swappiness")" = "60" ] || fail "transition to default must restore docker c2 to 60"
+
+# POST apply staying in default -> default (changing only cpuGovernor) must NOT invoke sysctl
+: > "$CGI_SYSCTL_LOG"
+OUT=$(run_sw_tweaks_cgi POST "act=apply&sid=valid_admin_sid" '{"cpuGovernor":"performance","swappinessMode":"default"}')
+jq -e '.success == true and .config.cpuGovernor == "performance" and .config.swappinessMode == "default"' >/dev/null <<<"$OUT" \
+    || fail "tweaks.cgi?act=apply default->default failed: $OUT"
+[ ! -s "$CGI_SYSCTL_LOG" ] || fail "default->default apply must not invoke sysctl: $(cat "$CGI_SYSCTL_LOG")"
+
+# POST apply invalid swappinessMode rejected without mutating config or calling sysctl
+: > "$CGI_SYSCTL_LOG"
+OUT=$(run_sw_tweaks_cgi POST "act=apply&sid=valid_admin_sid" '{"cpuGovernor":"performance","swappinessMode":"zero"}')
+jq -e '.success == false' >/dev/null <<<"$OUT" || fail "invalid swappinessMode must be rejected: $OUT"
+[ ! -s "$CGI_SYSCTL_LOG" ] || fail "rejected apply must not invoke sysctl"
+
 echo "ALL TWEAKS TESTS PASSED!"

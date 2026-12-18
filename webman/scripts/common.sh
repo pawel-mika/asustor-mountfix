@@ -149,7 +149,7 @@ load_mountfix_config() {
     if [ -f "$config_file" ]; then
         cat "$config_file"
     else
-        echo '{"targetVolume": "", "selectedApps": [], "enableSysctlTuning": false, "cpuGovernor": "performance"}'
+        echo '{"targetVolume": "", "selectedApps": [], "enableSysctlTuning": false, "swappinessMode": "default", "cpuGovernor": "performance"}'
     fi
 }
 
@@ -163,7 +163,7 @@ save_mountfix_config() {
     local config_file="$config_dir/$config_filename"
     local max_backups=5
     local post_data="${1:-}"
-    local jq_bin target_vol_sentinel target_vol normalized_apps enable_sysctl cpu_gov tmp_file
+    local jq_bin target_vol_sentinel target_vol normalized_apps enable_sysctl swappiness_mode cpu_gov tmp_file
 
     jq_bin=$(find_jq) || {
         echo "Error: jq not found; cannot validate or save configuration" >&2
@@ -174,6 +174,7 @@ save_mountfix_config() {
         (type == "object") and
         ((.targetVolume | type) == "string") and
         ((.enableSysctlTuning == null) or ((.enableSysctlTuning | type) == "boolean")) and
+        ((.swappinessMode == null) or ((.swappinessMode | type) == "string")) and
         ((.cpuGovernor == null) or ((.cpuGovernor | type) == "string")) and
         (
             (.selectedApps == null) or
@@ -225,11 +226,34 @@ save_mountfix_config() {
         elif .enableSysctlTuning == true then "true"
         else "false" end
     ') || return 1
-    if [ "$enable_sysctl" = "__OMITTED__" ]; then
-        if [ -f "$config_file" ] && is_sysctl_tuning_enabled "$config_file"; then
-            enable_sysctl="true"
-        else
+
+    swappiness_mode=$(printf '%s' "$post_data" | "$jq_bin" -r '
+        if .swappinessMode == null then "__OMITTED__" else .swappinessMode end
+    ') || return 1
+
+    if [ "$swappiness_mode" != "__OMITTED__" ]; then
+        if ! validate_swappiness_mode "$swappiness_mode"; then
+            echo "Error: invalid swappinessMode '$swappiness_mode'" >&2
+            return 1
+        fi
+        if [ "$swappiness_mode" = "default" ]; then
             enable_sysctl="false"
+        else
+            enable_sysctl="true"
+        fi
+    elif [ "$enable_sysctl" = "__OMITTED__" ]; then
+        swappiness_mode=$(get_configured_swappiness_mode "$config_file")
+        if [ "$swappiness_mode" = "default" ]; then
+            enable_sysctl="false"
+        else
+            enable_sysctl="true"
+        fi
+    else
+        if [ "$enable_sysctl" = "true" ]; then
+            swappiness_mode=$(get_configured_swappiness_mode "$config_file")
+            [ "$swappiness_mode" = "default" ] && swappiness_mode="low_swap"
+        else
+            swappiness_mode="default"
         fi
     fi
 
@@ -250,8 +274,9 @@ save_mountfix_config() {
         --arg vol "$target_vol" \
         --argjson apps "$normalized_apps" \
         --argjson sysctl "$enable_sysctl" \
+        --arg swmode "$swappiness_mode" \
         --arg gov "$cpu_gov" \
-        '{targetVolume: $vol, selectedApps: $apps, enableSysctlTuning: $sysctl, cpuGovernor: $gov}' > "$tmp_file"; then
+        '{targetVolume: $vol, selectedApps: $apps, enableSysctlTuning: $sysctl, swappinessMode: $swmode, cpuGovernor: $gov}' > "$tmp_file"; then
         rm -f "$tmp_file"
         return 1
     fi
@@ -290,16 +315,20 @@ save_mountfix_config() {
 get_tweaks_status_json() {
     local config_file="${CONFIG_FILE:-/usr/local/AppCentral/MountFix/etc/mountfix.conf}"
     local swappiness_file="${PROC_SWAPPINESS_FILE:-/proc/sys/vm/swappiness}"
+    local vfs_pressure_file="${PROC_VFS_CACHE_PRESSURE_FILE:-/proc/sys/vm/vfs_cache_pressure}"
     local swaps_file="${PROC_SWAPS_FILE:-/proc/swaps}"
     local gov_file="${CPU_SYS_DIR}/cpu0/cpufreq/scaling_governor"
     local avail_file="${CPU_SYS_DIR}/cpu0/cpufreq/scaling_available_governors"
-    local cfg_gov cfg_sysctl="false"
+    local docker_cg_dir="${CGROUP_MEM_DIR}/docker"
+    local cfg_gov cfg_swmode cfg_sysctl="false"
     local cpu_supported="false" active_gov="" avail_json="[]" freqs_json="[]"
-    local swappiness="unknown" swap_used=0 swap_total=0
-    local cfg_gov_esc active_gov_esc swappiness_esc
+    local swappiness="unknown" vfs_pressure="unknown" swap_used=0 swap_total=0
+    local docker_cg_total=0 docker_cg_zero=0 cg_file cg_val
+    local cfg_gov_esc cfg_swmode_esc active_gov_esc swappiness_esc vfs_pressure_esc
 
     cfg_gov=$(get_configured_cpu_governor "$config_file")
-    if [ -f "$config_file" ] && is_sysctl_tuning_enabled "$config_file"; then
+    cfg_swmode=$(get_configured_swappiness_mode "$config_file")
+    if [ "$cfg_swmode" != "default" ]; then
         cfg_sysctl="true"
     fi
 
@@ -346,6 +375,20 @@ get_tweaks_status_json() {
         [ -z "$swappiness" ] && swappiness="unknown"
     fi
 
+    if [ -r "$vfs_pressure_file" ]; then
+        vfs_pressure=$(tr -d ' \t\r\n' < "$vfs_pressure_file" 2>/dev/null || echo "unknown")
+        [ -z "$vfs_pressure" ] && vfs_pressure="unknown"
+    fi
+
+    if [ -d "$docker_cg_dir" ]; then
+        for cg_file in "$docker_cg_dir/memory.swappiness" "$docker_cg_dir"/*/memory.swappiness; do
+            [ -r "$cg_file" ] || continue
+            docker_cg_total=$((docker_cg_total + 1))
+            cg_val=$(tr -d ' \t\r\n' < "$cg_file" 2>/dev/null || true)
+            [ "$cg_val" = "0" ] && docker_cg_zero=$((docker_cg_zero + 1))
+        done
+    fi
+
     if [ -r "$swaps_file" ]; then
         swap_totals=$(awk 'NR > 1 && NF >= 4 { total += $3; used += $4 } END { printf "%d %d", used + 0, total + 0 }' "$swaps_file" 2>/dev/null || echo "0 0")
         swap_used=$(printf '%s' "$swap_totals" | awk '{print $1}')
@@ -353,11 +396,13 @@ get_tweaks_status_json() {
     fi
 
     cfg_gov_esc=$(json_escape "$cfg_gov")
+    cfg_swmode_esc=$(json_escape "$cfg_swmode")
     active_gov_esc=$(json_escape "$active_gov")
     swappiness_esc=$(json_escape "$swappiness")
+    vfs_pressure_esc=$(json_escape "$vfs_pressure")
 
-    printf '"config": {"cpuGovernor": "%s", "enableSysctlTuning": %s}, "runtime": {"cpuFreqSupported": %s, "activeGovernor": "%s", "availableGovernors": %s, "allowedGovernors": ["performance","schedutil","conservative"], "coreFreqsMhz": %s, "swappiness": "%s", "swapUsedKB": %s, "swapTotalKB": %s}\n' \
-        "$cfg_gov_esc" "$cfg_sysctl" "$cpu_supported" "$active_gov_esc" "$avail_json" "$freqs_json" "$swappiness_esc" "$swap_used" "$swap_total"
+    printf '"config": {"cpuGovernor": "%s", "swappinessMode": "%s", "enableSysctlTuning": %s}, "runtime": {"cpuFreqSupported": %s, "activeGovernor": "%s", "availableGovernors": %s, "allowedGovernors": ["performance","schedutil","conservative"], "coreFreqsMhz": %s, "swappiness": "%s", "vfsCachePressure": "%s", "swapUsedKB": %s, "swapTotalKB": %s, "dockerCgroupCount": %d, "dockerCgroupZeroCount": %d}\n' \
+        "$cfg_gov_esc" "$cfg_swmode_esc" "$cfg_sysctl" "$cpu_supported" "$active_gov_esc" "$avail_json" "$freqs_json" "$swappiness_esc" "$vfs_pressure_esc" "$swap_used" "$swap_total" "$docker_cg_total" "$docker_cg_zero"
 }
 
 ####################################################################
@@ -365,7 +410,8 @@ get_tweaks_status_json() {
 ####################################################################
 save_mountfix_tweaks() {
     local post_data="${1:-}"
-    local jq_bin gov sysctl current_cfg merged_cfg
+    local config_file="${CONFIG_FILE:-/usr/local/AppCentral/MountFix/etc/mountfix.conf}"
+    local jq_bin gov swmode sysctl prev_swmode restore_default=0 current_cfg merged_cfg
     local gov_file="${CPU_SYS_DIR}/cpu0/cpufreq/scaling_governor"
 
     jq_bin=$(find_jq) || {
@@ -376,18 +422,36 @@ save_mountfix_tweaks() {
     if ! printf '%s' "$post_data" | "$jq_bin" -e '
         (type == "object") and
         ((.cpuGovernor | type) == "string") and
-        ((.enableSysctlTuning | type) == "boolean")
+        (
+            ((.swappinessMode | type) == "string") or
+            ((.enableSysctlTuning | type) == "boolean")
+        )
     ' >/dev/null 2>&1; then
         echo "Invalid tweaks payload" >&2
         return 1
     fi
 
     gov=$(printf '%s' "$post_data" | "$jq_bin" -r '.cpuGovernor') || return 1
-    sysctl=$(printf '%s' "$post_data" | "$jq_bin" -r 'if .enableSysctlTuning == true then "true" else "false" end') || return 1
+    swmode=$(printf '%s' "$post_data" | "$jq_bin" -r '
+        if (.swappinessMode | type) == "string" then .swappinessMode
+        elif .enableSysctlTuning == true then "low_swap"
+        else "default" end
+    ') || return 1
 
     if ! validate_cpu_governor "$gov"; then
         echo "Unsupported CPU governor '$gov' (allowed: performance, schedutil, conservative)" >&2
         return 1
+    fi
+
+    if ! validate_swappiness_mode "$swmode"; then
+        echo "Unsupported swappiness mode '$swmode' (allowed: default, low_swap, emergency)" >&2
+        return 1
+    fi
+
+    if [ "$swmode" = "default" ]; then
+        sysctl="false"
+    else
+        sysctl="true"
     fi
 
     if [ -r "$gov_file" ]; then
@@ -397,14 +461,18 @@ save_mountfix_tweaks() {
         fi
     fi
 
+    prev_swmode=$(get_configured_swappiness_mode "$config_file")
+
     current_cfg=$(load_mountfix_config)
     merged_cfg=$(printf '%s' "$current_cfg" | "$jq_bin" -c \
         --arg gov "$gov" \
+        --arg swmode "$swmode" \
         --argjson sysctl "$sysctl" '
         (if type == "object" then . else {} end)
         | .targetVolume = (.targetVolume // "")
         | .selectedApps = (.selectedApps // [])
         | .enableSysctlTuning = $sysctl
+        | .swappinessMode = $swmode
         | .cpuGovernor = $gov
     ' 2>/dev/null) || {
         echo "Failed to merge tweaks into configuration" >&2
@@ -419,6 +487,11 @@ save_mountfix_tweaks() {
             return 1
         fi
     fi
+
+    if [ "$swmode" = "default" ] && [ "$prev_swmode" != "default" ]; then
+        restore_default=1
+    fi
+    apply_swappiness_mode_value "$swmode" "$restore_default" || true
 
     return 0
 }
