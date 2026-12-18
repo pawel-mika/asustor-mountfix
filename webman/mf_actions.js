@@ -1056,7 +1056,7 @@ Ext.define('AS.ARC.apps.MountFix.Actions', {
                         xtype: 'asPanelTop10',
                         border: false,
                         autoScroll: true,
-                        bodyStyle: 'overflow-y: auto;',
+                        bodyStyle: 'height: 100%; box-sizing: border-box; overflow-y: auto !important;',
                         html: summaryHtml,
                         listeners: {
                             afterrender: function (panel) {
@@ -1215,7 +1215,7 @@ Ext.define('AS.ARC.apps.MountFix.Actions', {
                         xtype: 'asPanelTop10',
                         border: false,
                         autoScroll: true,
-                        bodyStyle: 'overflow-y: auto;',
+                        bodyStyle: 'height: 100%; box-sizing: border-box; overflow-y: auto !important;',
                         html: bodyHtml,
                     },
                 ],

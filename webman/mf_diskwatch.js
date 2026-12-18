@@ -409,7 +409,7 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
                     xtype: 'asPanelTop10',
                     border: false,
                     autoScroll: true,
-                    bodyStyle: 'overflow-y: auto;',
+                    bodyStyle: 'height: 100%; box-sizing: border-box; overflow-y: auto !important;',
                     html: html,
                 },
             ],
