@@ -34,8 +34,8 @@ grep -q "exTitleButtons:" webman/mountfix.js || { echo "FAIL: ADM exTitleButtons
 grep -q "cls: 'x-tool-question'" webman/mountfix.js || { echo "FAIL: ADM x-tool-question help icon class missing"; exit 1; }
 grep -q "this.win.on('afterrender'" webman/mountfix.js || { echo "FAIL: win.on('afterrender') missing (must not shadow AS.ARC.appWindow listeners)"; exit 1; }
 grep -q "this.win.on('beforeclose'" webman/mountfix.js || { echo "FAIL: win.on('beforeclose') missing"; exit 1; }
-if grep -qF "Ps.initialize" webman/mountfix.js; then
-    echo "FAIL: manual Ps.initialize(win.body.dom) must be removed (ADM handles Ps globally)"; exit 1
+if grep -qF "Ps.initialize(win.body.dom)" webman/mountfix.js; then
+    echo "FAIL: manual Ps.initialize(win.body.dom) on main appWindow must not be present (ADM handles main appWindow Ps globally)"; exit 1
 fi
 if grep -qF "btnHelp" webman/mountfix.js; then
     echo "FAIL: footer btnHelp button must not be present (use exTitleButtons x-tool-question)"; exit 1
@@ -479,8 +479,11 @@ assert.strictEqual(createdDialogs[0].shown, true);
 assert.strictEqual(createdDialogs[0].cfg.title, 'MountFix Quick Guide');
 assert(createdDialogs[0].cfg.height >= 500, 'Help dialog must be tall enough to show all bullets and GitHub link');
 assert.strictEqual(createdDialogs[0].resizable, true, 'Help dialog must be resizable (set after create, modalWindow ctor forces resizable:false)');
-assert.strictEqual(createdDialogs[0].cfg.items[0].xtype, 'asPanelTop10', 'Help dialog must use ADM asPanelTop10 (as-content: height calc(100% - 60px), overflow-y auto)');
-assert.strictEqual(createdDialogs[0].cfg.items[0].bodyCls, 'mf-scroll-body', 'Help dialog asPanelTop10 must use bodyCls mf-scroll-body (stylesheet !important beats .ps-container)');
+assert.strictEqual(createdDialogs[0].cfg.items[0].xtype, 'asPanelTop10', 'Help dialog must use ADM asPanelTop10 (as-content: height calc(100% - 60px))');
+assert(
+    createdDialogs[0].cfg.items[0].bodyStyle && createdDialogs[0].cfg.items[0].bodyStyle.includes('height: 100%'),
+    'Help dialog asPanelTop10 must bound body height: 100% for native ADM PerfectScrollbar',
+);
 assert.strictEqual(createdDialogs[0].cfg.layout, undefined, 'Help dialog must not use layout: fit (ignores the 60px footer)');
 assert(createdDialogs[0].cfg.items[0].html.includes('https://github.com/pawel-mika/asustor-mountfix#readme'), 'Help dialog must include GitHub docs link');
 

@@ -975,9 +975,47 @@ Ext.define('AS.ARC.apps.MountFix.Actions', {
     },
 
     // AS.ARC.modalWindow's constructor re-applies resizable:false after our config, so set it before first render.
+    // ADM does not auto-initialize PerfectScrollbar on AS.ARC.subWindow HTML panels (native ADM modals like
+    // privacyGDPR.js and admSuggestion.js call window.Ps.initialize/update explicitly on the scrollable container).
     createSubWindow: function (cfg) {
         var win = Ext.create('AS.ARC.subWindow', cfg);
         win.resizable = true;
+        if (win && typeof win.on === 'function') {
+            var psTarget = null;
+            var syncPs = function () {
+                var panel = win.items && typeof win.items.first === 'function' ? win.items.first() : null;
+                var bodyDom = panel && panel.body && panel.body.dom;
+                if (!bodyDom) return;
+                if (window.Ps && typeof window.Ps.initialize === 'function') {
+                    if (!psTarget) {
+                        if (!bodyDom.className || bodyDom.className.indexOf('ps-container') === -1) {
+                            window.Ps.initialize(bodyDom);
+                        }
+                        psTarget = bodyDom;
+                    }
+                    if (typeof window.Ps.update === 'function') {
+                        window.Ps.update(bodyDom);
+                    }
+                } else {
+                    bodyDom.style.overflowY = 'auto';
+                }
+            };
+            win.on('afterrender', function () {
+                syncPs();
+                setTimeout(syncPs, 50);
+            });
+            win.on('resize', function () {
+                if (psTarget && window.Ps && typeof window.Ps.update === 'function') {
+                    window.Ps.update(psTarget);
+                }
+            });
+            win.on('beforedestroy', function () {
+                if (psTarget && window.Ps && typeof window.Ps.destroy === 'function') {
+                    window.Ps.destroy(psTarget);
+                    psTarget = null;
+                }
+            });
+        }
         return win;
     },
 
@@ -1055,7 +1093,7 @@ Ext.define('AS.ARC.apps.MountFix.Actions', {
                     {
                         xtype: 'asPanelTop10',
                         border: false,
-                        bodyCls: 'mf-scroll-body',
+                        bodyStyle: 'height: 100%; box-sizing: border-box;',
                         html: summaryHtml,
                         listeners: {
                             afterrender: function (panel) {
@@ -1213,7 +1251,7 @@ Ext.define('AS.ARC.apps.MountFix.Actions', {
                     {
                         xtype: 'asPanelTop10',
                         border: false,
-                        bodyCls: 'mf-scroll-body',
+                        bodyStyle: 'height: 100%; box-sizing: border-box;',
                         html: bodyHtml,
                     },
                 ],
