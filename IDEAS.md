@@ -178,13 +178,63 @@ Allow installing MountFix on ARM-based ASUSTOR NAS models (especially 64-bit `ar
 
 ---
 
-## 5. Kernel VM Sysctl Tuning: `swappiness=0` & `vfs_cache_pressure=100`
+## 5. Kernel VM Sysctl & Swappiness Modes
 
-> **Status:** **In Live Testing** (started `2026-12-17` on AS5304T / ADM 5.1.5, kernel `6.6.x`).
+> **Status:** **In Live Testing & Proposed Expansion** (started `2026-12-17` on AS5304T / ADM 5.1.5, kernel `6.6.x`).
 
+### 5.1 Field Findings (`swappiness=0` & Docker cgroups)
 - **Observation:** With MountFix's current `sysctl` defaults (`vm.swappiness=1`, `vm.vfs_cache_pressure=10`), idle process pages (e.g. `homepage` Next.js, `defenderd`, `python3.14`) still get pushed into HDD swap (`/dev/md126`) during page-cache spikes despite >11 GB available RAM. Later access to those apps reads from `/dev/md126` and wakes sleeping HDDs.
+- **Docker cgroup v1 quirk:** Setting global `vm.swappiness=0` does **not** propagate to already-created container cgroups under `/sys/fs/cgroup/memory/docker/*` (which stay at `1`). Applying `0` to `/sys/fs/cgroup/memory/docker/memory.swappiness` and all existing `docker*/memory.swappiness` was required to stop container processes (`glances` / `python3.14`) from leaking into `/dev/md126`.
 - **Live test on NAS (manual `root` override, no plugin changes yet):**
-  - `sysctl -w vm.swappiness=0` (keeps swap emergency-only on kernel 6.6)
+  - `sysctl -w vm.swappiness=0` (emergency-only swap on kernel 6.6) + Docker cgroup `memory.swappiness=0`
   - `sysctl -w vm.vfs_cache_pressure=100` (reclaim dentry/inode cache before pushing anonymous pages to swap)
-- **Follow-up if stable after a few days (check `cat /proc/swaps` stays at `0`):**
-  - Update `CONTROL/start-stop.sh` (`vm.swappiness=0`, `vm.vfs_cache_pressure=100`), UI label in `webman/mf_core.js` (+ rebuild `webman/mountfix.js`), `README.md`, and `tests/test_lifecycle.sh` / `tests/test_stop_safety.sh`.
+
+### 5.2 Proposed UX: User-Selectable Swappiness Mode (in **Tweaks** Tab)
+Instead of a single hardcoded sysctl checkbox, let users choose a **Swappiness / VM Memory Mode** (applied only on **Apply**, persisted in `mountfix.conf` and `CONTROL/start-stop.sh`), with a short 1–2 sentence inline hint for the selected option and full documentation in the main Help:
+1. **ADM Default (Off)** — Leave kernel `vm.swappiness` and `vm.vfs_cache_pressure` untouched (ADM defaults).
+2. **Low Swap (`swappiness=1`, `vfs_cache_pressure=10`)** — Current MountFix behavior; keeps metadata cached longer while still allowing minor swap usage under page-cache pressure.
+3. **Emergency Only / Anti-HDD-Wakeup (`swappiness=0`, `vfs_cache_pressure=100` + Docker cgroups)** — Strongly prevents anonymous pages (including Docker containers) from touching HDD swap `/dev/md126` unless RAM + cache are truly exhausted.
+
+- **Follow-up once live test is confirmed stable (`cat /proc/swaps` stays at `0`):**
+  - Implement in `CONTROL/start-stop.sh`, `webman/config.cgi`, `etc/mountfix.conf`, new **Tweaks** tab UI, `README.md`, and `tests/test_lifecycle.sh` / `tests/test_stop_safety.sh`.
+
+---
+
+## 6. Dedicated "Tweaks" Tab (UI Restructuring)
+
+> **Status:** **Proposed.**
+
+### 6.1 Problem Statement
+The main **MountFix** tab's `Options` fieldset is becoming crowded as system-level tuning features grow (VM sysctl / swappiness modes, CPU frequency governor, future swap/ZRAM tuning). Keeping everything on the primary relocation screen hurts readability and risks ExtJS layout clipping in ADM 5.1.5.
+
+### 6.2 Proposed Layout
+- Introduce a dedicated **`Tweaks`** tab alongside the main AppCentral relocation tab and **HDD Monitor**.
+- Move all kernel/runtime tuning controls into **`Tweaks`** (grouped into clean fieldsets: **Memory & Swap**, **CPU Frequency Governor**, etc.), leaving the main tab focused purely on target volume selection and AppCentral mount/relocation operations.
+- **Consistent interaction contract:**
+  - All tweak controls are staged locally in the UI and take effect **only when clicking `Apply`**.
+  - Each selector displays a concise **1–2 sentence inline description** of the currently selected mode, with a link/reference to the **main Help** for full technical details and trade-offs.
+  - Show live read-only status next to each tweak (e.g., active governor + MHz, current `vm.swappiness` / swap usage) so users can verify the runtime effect immediately.
+
+---
+
+## 7. CPU Frequency Governor Selector (`performance` / `schedutil` / `conservative`)
+
+> **Status:** **Proposed (live testing `schedutil` started `2026-12-18` on AS5304T / Celeron J4105, ADM 5.1.5).**
+
+### 7.1 Motivation & Field Findings
+- Auditing the ADM 5.1 kernel `.config` and live NAS revealed `CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE=y` with `intel_pstate` running in `passive` (`intel_cpufreq`) mode.
+- As a result, all 4 Celeron J4105 cores remain pinned around `~2.40 GHz` (near 2.5 GHz max turbo) even during light idle activity. Switching to `schedutil` immediately dropped idle clocks to `~1.63–1.79 GHz` (and lower toward `800 MHz` in quiet periods) while keeping instant turbo ramp-up under load.
+
+### 7.2 Supported Modes (Radio Buttons or Dropdown)
+Expose only the 3 NAS-appropriate governors (intentionally excluding `powersave`, which locks CPUs to `800 MHz` under `intel_pstate=passive` and severely degrades responsiveness, as well as `userspace` and legacy `ondemand`):
+
+1. **`performance` *(ADM Default)*** — Keeps CPU cores near maximum clock speed at all times for maximum responsiveness, at the cost of higher idle temperatures and power draw.
+2. **`schedutil` *(Recommended)*** — Modern kernel scheduler-driven scaling: lowers clocks when idle and ramps to full turbo in sub-milliseconds under load. Best balance of responsiveness, thermals, and power.
+3. **`conservative`** — Gradually steps clock speeds up and down rather than jumping straight to maximum. Lowest power/thermal profile among dynamic modes, with slightly slower ramp-up on short bursts.
+
+### 7.3 UX & Backend Requirements
+- **UI (inside the `Tweaks` tab):** Radio group or dropdown with `(ADM Default)` clearly marked on `performance`, a **1–2 sentence inline explanation** updating for the selected option, full comparison in the **main Help**, and live readout of active governor + per-core frequency (`scaling_cur_freq`).
+- **Apply-only behavior:** Changing the selection in the UI does nothing until the user clicks **`Apply`**.
+- **Persistence & Safety:**
+  - Persist selection in `etc/mountfix.conf` (defaulting to `performance` / unchanged) and apply on `CONTROL/start-stop.sh start` across `/sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_governor`.
+  - Detect available governors dynamically from `scaling_available_governors` and gracefully disable/hide unsupported options on NAS models or kernels that use a different `cpufreq` driver (e.g. `intel_pstate` active mode or ARM).
