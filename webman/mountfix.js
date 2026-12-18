@@ -1055,8 +1055,7 @@ Ext.define('AS.ARC.apps.MountFix.Actions', {
                     {
                         xtype: 'asPanelTop10',
                         border: false,
-                        autoScroll: true,
-                        bodyStyle: 'height: 100%; box-sizing: border-box; overflow-y: auto !important;',
+                        bodyCls: 'mf-scroll-body',
                         html: summaryHtml,
                         listeners: {
                             afterrender: function (panel) {
@@ -1214,8 +1213,7 @@ Ext.define('AS.ARC.apps.MountFix.Actions', {
                     {
                         xtype: 'asPanelTop10',
                         border: false,
-                        autoScroll: true,
-                        bodyStyle: 'height: 100%; box-sizing: border-box; overflow-y: auto !important;',
+                        bodyCls: 'mf-scroll-body',
                         html: bodyHtml,
                     },
                 ],
@@ -1703,8 +1701,7 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
                 {
                     xtype: 'asPanelTop10',
                     border: false,
-                    autoScroll: true,
-                    bodyStyle: 'height: 100%; box-sizing: border-box; overflow-y: auto !important;',
+                    bodyCls: 'mf-scroll-body',
                     html: html,
                 },
             ],

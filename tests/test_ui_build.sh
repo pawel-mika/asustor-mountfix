@@ -480,13 +480,7 @@ assert.strictEqual(createdDialogs[0].cfg.title, 'MountFix Quick Guide');
 assert(createdDialogs[0].cfg.height >= 500, 'Help dialog must be tall enough to show all bullets and GitHub link');
 assert.strictEqual(createdDialogs[0].resizable, true, 'Help dialog must be resizable (set after create, modalWindow ctor forces resizable:false)');
 assert.strictEqual(createdDialogs[0].cfg.items[0].xtype, 'asPanelTop10', 'Help dialog must use ADM asPanelTop10 (as-content: height calc(100% - 60px), overflow-y auto)');
-assert.strictEqual(createdDialogs[0].cfg.items[0].autoScroll, true, 'Help dialog asPanelTop10 must enable autoScroll so content scrolls when resized');
-assert(
-    createdDialogs[0].cfg.items[0].bodyStyle &&
-        createdDialogs[0].cfg.items[0].bodyStyle.includes('height: 100%') &&
-        createdDialogs[0].cfg.items[0].bodyStyle.includes('overflow-y: auto !important'),
-    'Help dialog asPanelTop10 must constrain body height: 100% and override .ps-container overflow: hidden !important',
-);
+assert.strictEqual(createdDialogs[0].cfg.items[0].bodyCls, 'mf-scroll-body', 'Help dialog asPanelTop10 must use bodyCls mf-scroll-body (stylesheet !important beats .ps-container)');
 assert.strictEqual(createdDialogs[0].cfg.layout, undefined, 'Help dialog must not use layout: fit (ignores the 60px footer)');
 assert(createdDialogs[0].cfg.items[0].html.includes('https://github.com/pawel-mika/asustor-mountfix#readme'), 'Help dialog must include GitHub docs link');
 

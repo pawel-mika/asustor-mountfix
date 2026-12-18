@@ -3,3 +3,11 @@
     opacity: 0.75;
     background-color: #f8f8f8 !important;
 }
+
+/* Scrollable AS.ARC.subWindow panel body: constrains height to as-content and overrides ADM .ps-container overflow:hidden !important */
+.x-panel-body.mf-scroll-body,
+.x-panel-body.ps-container.mf-scroll-body {
+    height: 100% !important;
+    box-sizing: border-box !important;
+    overflow-y: auto !important;
+}
