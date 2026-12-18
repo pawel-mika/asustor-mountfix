@@ -1,6 +1,6 @@
 #!/bin/sh
 
-export PATH=$PATH:/usr/local/bin:/usr/bin:/bin:/opt/bin:/opt/sbin:/usr/local/AppCentral/entware/opt/bin
+export PATH=$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/bin:/opt/sbin:/usr/local/AppCentral/entware/opt/bin
 
 if [ -n "${MOUNTFIX_LIB_SH:-}" ] && [ -f "$MOUNTFIX_LIB_SH" ]; then
     . "$MOUNTFIX_LIB_SH"
@@ -491,7 +491,10 @@ save_mountfix_tweaks() {
     if [ "$swmode" = "default" ] && [ "$prev_swmode" != "default" ]; then
         restore_default=1
     fi
-    apply_swappiness_mode_value "$swmode" "$restore_default" || true
+    if ! apply_swappiness_mode_value "$swmode" "$restore_default"; then
+        echo "Saved configuration, but failed to apply swappiness mode '$swmode' via sysctl" >&2
+        return 1
+    fi
 
     return 0
 }

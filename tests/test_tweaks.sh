@@ -228,6 +228,10 @@ mkdir -p "$CGI_VOL1/.@plugins/AppCentral/docker-ce" "$CGI_ETC"
 # Legacy config without cpuGovernor
 printf '{"targetVolume":"/volume2","selectedApps":[{"name":"docker-ce"}],"enableSysctlTuning":false}\n' > "$CGI_ETC/mountfix.conf"
 
+MOCK_CGI_SYSCTL_OK="$TMP_DIR/mock_cgi_sysctl_ok"
+printf '#!/bin/sh\nexit 0\n' > "$MOCK_CGI_SYSCTL_OK"
+chmod +x "$MOCK_CGI_SYSCTL_OK"
+
 run_tweaks_cgi() {
     local method="$1"
     local qs="$2"
@@ -245,6 +249,8 @@ run_tweaks_cgi() {
         CPU_SYS_DIR="$cpu_dir" \
         PROC_SWAPPINESS_FILE="$MOCK_SWAPPINESS" \
         PROC_SWAPS_FILE="$MOCK_SWAPS" \
+        CGROUP_MEM_DIR="$TMP_DIR/no_cgroup_t6" \
+        SYSCTL_BIN="$MOCK_CGI_SYSCTL_OK" \
         sh "$REPO_ROOT/webman/tweaks.cgi" | sed '1,/^\r*$/d'
 }
 
@@ -548,5 +554,35 @@ jq -e '.success == true and .config.cpuGovernor == "performance" and .config.swa
 OUT=$(run_sw_tweaks_cgi POST "act=apply&sid=valid_admin_sid" '{"cpuGovernor":"performance","swappinessMode":"zero"}')
 jq -e '.success == false' >/dev/null <<<"$OUT" || fail "invalid swappinessMode must be rejected: $OUT"
 [ ! -s "$CGI_SYSCTL_LOG" ] || fail "rejected apply must not invoke sysctl"
+
+# POST apply transitioning emergency -> low_swap updates Docker cgroups from 0 -> 1
+OUT=$(run_sw_tweaks_cgi POST "act=apply&sid=valid_admin_sid" '{"cpuGovernor":"schedutil","swappinessMode":"emergency"}')
+jq -e '.success == true and .runtime.dockerCgroupZeroCount == 3' >/dev/null <<<"$OUT" \
+    || fail "re-applying emergency before low_swap transition failed: $OUT"
+OUT=$(run_sw_tweaks_cgi POST "act=apply&sid=valid_admin_sid" '{"cpuGovernor":"schedutil","swappinessMode":"low_swap"}')
+jq -e '.success == true and .config.swappinessMode == "low_swap" and .runtime.dockerCgroupZeroCount == 0' >/dev/null <<<"$OUT" \
+    || fail "transition emergency->low_swap must sync docker cgroups to 1: $OUT"
+[ "$(cat "$CGI_CGROUP/docker/c2/memory.swappiness")" = "1" ] || fail "transition emergency->low_swap must set docker c2 to 1"
+
+# Failing sysctl binary must propagate error from apply_swappiness_mode_value and tweaks.cgi
+FAIL_SYSCTL="$TMP_DIR/fail_sysctl"
+printf '#!/bin/sh\nexit 1\n' > "$FAIL_SYSCTL"
+chmod +x "$FAIL_SYSCTL"
+if SYSCTL_BIN="$FAIL_SYSCTL" CGROUP_MEM_DIR="$CGI_CGROUP" \
+    /bin/sh -c '. "$1/CONTROL/lib.sh" && apply_swappiness_mode_value emergency 0' _ "$REPO_ROOT" 2>/dev/null; then
+    fail "apply_swappiness_mode_value must fail when sysctl exits non-zero"
+fi
+OUT=$(printf '%s' '{"cpuGovernor":"schedutil","swappinessMode":"emergency"}' | \
+    REQUEST_METHOD=POST QUERY_STRING="act=apply&sid=valid_admin_sid" \
+    ADM_AUTH_CGI="$MOCK_ADM_AUTH" \
+    MOUNTFIX_WEBMAN_COMMON_SH="$REPO_ROOT/webman/scripts/common.sh" \
+    MOUNTFIX_LIB_SH="$REPO_ROOT/CONTROL/lib.sh" \
+    DIR_VOL1="$CGI_VOL1" CONFIG_FILE="$SW_CGI_ETC/mountfix.conf" MF_CONFIG_DIR="$SW_CGI_ETC" \
+    CPU_SYS_DIR="$CGI_CPU" PROC_SWAPPINESS_FILE="$MOCK_SWAPPINESS" \
+    PROC_VFS_CACHE_PRESSURE_FILE="$MOCK_VFS_PRESSURE" PROC_SWAPS_FILE="$MOCK_SWAPS" \
+    CGROUP_MEM_DIR="$CGI_CGROUP" SYSCTL_BIN="$FAIL_SYSCTL" \
+    sh "$REPO_ROOT/webman/tweaks.cgi" | sed '1,/^\r*$/d')
+jq -e '.success == false and (.error | test("swappiness"))' >/dev/null <<<"$OUT" \
+    || fail "tweaks.cgi apply must report error when sysctl fails: $OUT"
 
 echo "ALL TWEAKS TESTS PASSED!"

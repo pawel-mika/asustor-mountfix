@@ -348,37 +348,66 @@ apply_docker_cgroup_swappiness() {
     return 0
 }
 
+# Resolve a working sysctl binary even when CGI PATH omits /sbin or /usr/sbin
+resolve_sysctl_bin() {
+    local candidate="${SYSCTL_BIN:-sysctl}"
+    if [ -x "$candidate" ]; then
+        printf '%s\n' "$candidate"
+        return 0
+    fi
+    if command -v "$candidate" >/dev/null 2>&1; then
+        command -v "$candidate"
+        return 0
+    fi
+    if [ "$candidate" = "sysctl" ]; then
+        for candidate in /sbin/sysctl /usr/sbin/sysctl /bin/sysctl /usr/bin/sysctl; do
+            if [ -x "$candidate" ]; then
+                printf '%s\n' "$candidate"
+                return 0
+            fi
+        done
+    fi
+    return 1
+}
+
 # Apply a validated swappiness/VM mode via sysctl (and Docker cgroups when applicable).
 # Pass restore_default=1 to restore ADM defaults when switching back to 'default'.
 apply_swappiness_mode_value() {
     local mode="${1:-}"
     local restore_default="${2:-0}"
+    local sysctl_cmd rc=0
     validate_swappiness_mode "$mode" || return 1
+
+    if [ "$mode" = "default" ] && [ "$restore_default" != "1" ]; then
+        return 0
+    fi
+
+    sysctl_cmd=$(resolve_sysctl_bin) || return 1
+
     case "$mode" in
         default)
-            if [ "$restore_default" = "1" ]; then
-                "$SYSCTL_BIN" -w vm.swappiness=60 >/dev/null 2>&1 || true
-                "$SYSCTL_BIN" -w vm.vfs_cache_pressure=100 >/dev/null 2>&1 || true
-                "$SYSCTL_BIN" -w vm.dirty_writeback_centisecs=500 >/dev/null 2>&1 || true
-                "$SYSCTL_BIN" -w vm.dirty_expire_centisecs=3000 >/dev/null 2>&1 || true
-                apply_docker_cgroup_swappiness 60 >/dev/null 2>&1 || true
-            fi
+            "$sysctl_cmd" -w vm.swappiness=60 >/dev/null 2>&1 || rc=1
+            "$sysctl_cmd" -w vm.vfs_cache_pressure=100 >/dev/null 2>&1 || rc=1
+            "$sysctl_cmd" -w vm.dirty_writeback_centisecs=500 >/dev/null 2>&1 || rc=1
+            "$sysctl_cmd" -w vm.dirty_expire_centisecs=3000 >/dev/null 2>&1 || rc=1
+            apply_docker_cgroup_swappiness 60 >/dev/null 2>&1 || true
             ;;
         low_swap)
-            "$SYSCTL_BIN" -w vm.swappiness=1 >/dev/null 2>&1 || true
-            "$SYSCTL_BIN" -w vm.vfs_cache_pressure=10 >/dev/null 2>&1 || true
-            "$SYSCTL_BIN" -w vm.dirty_writeback_centisecs=6000 >/dev/null 2>&1 || true
-            "$SYSCTL_BIN" -w vm.dirty_expire_centisecs=6000 >/dev/null 2>&1 || true
+            "$sysctl_cmd" -w vm.swappiness=1 >/dev/null 2>&1 || rc=1
+            "$sysctl_cmd" -w vm.vfs_cache_pressure=10 >/dev/null 2>&1 || rc=1
+            "$sysctl_cmd" -w vm.dirty_writeback_centisecs=6000 >/dev/null 2>&1 || rc=1
+            "$sysctl_cmd" -w vm.dirty_expire_centisecs=6000 >/dev/null 2>&1 || rc=1
+            apply_docker_cgroup_swappiness 1 >/dev/null 2>&1 || true
             ;;
         emergency)
-            "$SYSCTL_BIN" -w vm.swappiness=0 >/dev/null 2>&1 || true
-            "$SYSCTL_BIN" -w vm.vfs_cache_pressure=100 >/dev/null 2>&1 || true
-            "$SYSCTL_BIN" -w vm.dirty_writeback_centisecs=6000 >/dev/null 2>&1 || true
-            "$SYSCTL_BIN" -w vm.dirty_expire_centisecs=6000 >/dev/null 2>&1 || true
+            "$sysctl_cmd" -w vm.swappiness=0 >/dev/null 2>&1 || rc=1
+            "$sysctl_cmd" -w vm.vfs_cache_pressure=100 >/dev/null 2>&1 || rc=1
+            "$sysctl_cmd" -w vm.dirty_writeback_centisecs=6000 >/dev/null 2>&1 || rc=1
+            "$sysctl_cmd" -w vm.dirty_expire_centisecs=6000 >/dev/null 2>&1 || rc=1
             apply_docker_cgroup_swappiness 0 >/dev/null 2>&1 || true
             ;;
     esac
-    return 0
+    return "$rc"
 }
 
 # Whitelist NAS-appropriate CPU frequency governors (excludes powersave/userspace/ondemand)
