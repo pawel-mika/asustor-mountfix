@@ -196,13 +196,13 @@ Instead of a single hardcoded sysctl checkbox, let users choose a **Swappiness /
 3. **Emergency Only / Anti-HDD-Wakeup (`swappiness=0`, `vfs_cache_pressure=100` + Docker cgroups)** — Strongly prevents anonymous pages (including Docker containers) from touching HDD swap `/dev/md126` unless RAM + cache are truly exhausted.
 
 - **Follow-up once live test is confirmed stable (`cat /proc/swaps` stays at `0`):**
-  - Implement in `CONTROL/start-stop.sh`, `webman/config.cgi`, `etc/mountfix.conf`, new **Tweaks** tab UI, `README.md`, and `tests/test_lifecycle.sh` / `tests/test_stop_safety.sh`.
+  - Implement in `CONTROL/start-stop.sh`, `webman/tweaks.cgi`, `webman/scripts/common.sh`, `etc/mountfix.conf`, the **Tweaks** tab (`webman/mf_tweaks.js`), `README.md`, and `tests/test_tweaks.sh` / `tests/test_lifecycle.sh`.
 
 ---
 
 ## 6. Dedicated "Tweaks" Tab (UI Restructuring)
 
-> **Status:** **Proposed.**
+> **Status:** **Implemented** (`webman/mf_tweaks.js`, `webman/tweaks.cgi`, `webman/mf_core.js`, `webman/mf_actions.js`, `tests/test_tweaks.sh`, `tests/test_ui_build.sh`) — dedicated **Tweaks** tab (`App Relocation` | `Tweaks` | `HDD Monitor`) with Apply-only workflow, isolated cross-tab config persistence, live CPU/VM telemetry, and relocated `enableSysctlTuning` control.
 
 ### 6.1 Problem Statement
 The main **MountFix** tab's `Options` fieldset is becoming crowded as system-level tuning features grow (VM sysctl / swappiness modes, CPU frequency governor, future swap/ZRAM tuning). Keeping everything on the primary relocation screen hurts readability and risks ExtJS layout clipping in ADM 5.1.5.
@@ -219,7 +219,7 @@ The main **MountFix** tab's `Options` fieldset is becoming crowded as system-lev
 
 ## 7. CPU Frequency Governor Selector (`performance` / `schedutil` / `conservative`)
 
-> **Status:** **Proposed (live testing `schedutil` started `2026-12-18` on AS5304T / Celeron J4105, ADM 5.1.5).**
+> **Status:** **Implemented** (`CONTROL/lib.sh`, `CONTROL/start-stop.sh`, `webman/scripts/common.sh`, `webman/tweaks.cgi`, `webman/mf_tweaks.js`, `etc/mountfix.conf`, `tests/test_tweaks.sh`, `tests/test_ui_build.sh`) — exposes `performance (ADM Default)`, `schedutil (Recommended)`, and `conservative` with dynamic `scaling_available_governors` gating, live per-core MHz readout, immediate Apply, and `jq`-free boot persistence.
 
 ### 7.1 Motivation & Field Findings
 - Auditing the ADM 5.1 kernel `.config` and live NAS revealed `CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE=y` with `intel_pstate` running in `passive` (`intel_cpufreq`) mode.
