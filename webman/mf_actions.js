@@ -1182,12 +1182,14 @@ Ext.define('AS.ARC.apps.MountFix.Actions', {
             '1. Stop the app in AppCentral &rarr; 2. ' + b('Copy to target') + ' &rarr; 3. ' + b('Mount') + ' &rarr; 4. Start the app.<br><br>' +
             b('Move back to HDD (SSD &rarr; HDD):') + '<br>' +
             '1. Stop the app in AppCentral &rarr; 2. ' + b('Unmount &amp; Sync-back') + ' &rarr; 3. Start the app &rarr; 4. (Optional) once verified, stop the app and click ' + b('Delete target') + ' to reclaim SSD space.<br><br>' +
-            b('Tweaks (CPU Frequency Governor &amp; Kernel Sysctl):') + '<br>' +
-            'Use the ' + b('Tweaks') + ' tab to tune CPU scaling and optional boot-time <code>sysctl</code> settings (changes take effect only when you click ' + b('Apply') + '):<br>' +
+            b('Tweaks (CPU Frequency Governor &amp; Memory/Swap Sysctl):') + '<br>' +
+            'Use the ' + b('Tweaks') + ' tab to tune CPU scaling and VM swappiness (changes apply immediately on ' + b('Apply') + ' and persist across reboots):<br>' +
             '&bull; ' + b('performance (ADM Default):') + ' Keeps CPU cores near maximum clock speed at all times for lowest latency, with higher idle power/thermals.<br>' +
             '&bull; ' + b('schedutil (Recommended):') + ' Scheduler-driven scaling — lowers idle clocks and ramps to full turbo in sub-milliseconds under load.<br>' +
             '&bull; ' + b('conservative:') + ' Gradually steps clocks up and down for lowest dynamic power/heat, with slightly slower burst ramp-up.<br>' +
-            '&bull; Kernel <code>sysctl</code> tuning is optional (off by default) and applies on boot only.<br><br>' +
+            '&bull; ' + b('ADM Default (Off):') + ' Leaves kernel <code>vm.swappiness</code>, <code>vfs_cache_pressure</code>, and writeback timers untouched on boot (restores ADM defaults when switching back via Apply).<br>' +
+            '&bull; ' + b('Low Swap (swappiness=1, vfs_cache_pressure=10):') + ' Keeps metadata cached longer and extends dirty writeback to 60s (UPS recommended).<br>' +
+            '&bull; ' + b('Emergency Only / Anti-HDD-Wakeup (swappiness=0, vfs_cache_pressure=100 + Docker cgroups):') + ' Prevents anonymous pages and Docker cgroup v1 containers from touching HDD swap unless RAM and cache are truly exhausted; extends dirty writeback to 60s (UPS recommended).<br><br>' +
             b('HDD Monitor (also useful on HDD-only NAS):') + '<br>' +
             'Even without an SSD volume, you can use the ' + b('HDD Monitor') + ' tab (read-only, all state in RAM <code>/tmp</code>) to see which processes, AppCentral packages, or network clients wake your mechanical drives from standby. Double-click any ' + b('Timeline') + ' row for full event details, or use ' + b('Export') + ' (JSON/CSV).<br><br>' +
             b('Important safety rules:') + '<br>' +

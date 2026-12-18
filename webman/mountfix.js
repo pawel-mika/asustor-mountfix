@@ -1182,12 +1182,14 @@ Ext.define('AS.ARC.apps.MountFix.Actions', {
             '1. Stop the app in AppCentral &rarr; 2. ' + b('Copy to target') + ' &rarr; 3. ' + b('Mount') + ' &rarr; 4. Start the app.<br><br>' +
             b('Move back to HDD (SSD &rarr; HDD):') + '<br>' +
             '1. Stop the app in AppCentral &rarr; 2. ' + b('Unmount &amp; Sync-back') + ' &rarr; 3. Start the app &rarr; 4. (Optional) once verified, stop the app and click ' + b('Delete target') + ' to reclaim SSD space.<br><br>' +
-            b('Tweaks (CPU Frequency Governor &amp; Kernel Sysctl):') + '<br>' +
-            'Use the ' + b('Tweaks') + ' tab to tune CPU scaling and optional boot-time <code>sysctl</code> settings (changes take effect only when you click ' + b('Apply') + '):<br>' +
+            b('Tweaks (CPU Frequency Governor &amp; Memory/Swap Sysctl):') + '<br>' +
+            'Use the ' + b('Tweaks') + ' tab to tune CPU scaling and VM swappiness (changes apply immediately on ' + b('Apply') + ' and persist across reboots):<br>' +
             '&bull; ' + b('performance (ADM Default):') + ' Keeps CPU cores near maximum clock speed at all times for lowest latency, with higher idle power/thermals.<br>' +
             '&bull; ' + b('schedutil (Recommended):') + ' Scheduler-driven scaling — lowers idle clocks and ramps to full turbo in sub-milliseconds under load.<br>' +
             '&bull; ' + b('conservative:') + ' Gradually steps clocks up and down for lowest dynamic power/heat, with slightly slower burst ramp-up.<br>' +
-            '&bull; Kernel <code>sysctl</code> tuning is optional (off by default) and applies on boot only.<br><br>' +
+            '&bull; ' + b('ADM Default (Off):') + ' Leaves kernel <code>vm.swappiness</code>, <code>vfs_cache_pressure</code>, and writeback timers untouched on boot (restores ADM defaults when switching back via Apply).<br>' +
+            '&bull; ' + b('Low Swap (swappiness=1, vfs_cache_pressure=10):') + ' Keeps metadata cached longer and extends dirty writeback to 60s (UPS recommended).<br>' +
+            '&bull; ' + b('Emergency Only / Anti-HDD-Wakeup (swappiness=0, vfs_cache_pressure=100 + Docker cgroups):') + ' Prevents anonymous pages and Docker cgroup v1 containers from touching HDD swap unless RAM and cache are truly exhausted; extends dirty writeback to 60s (UPS recommended).<br><br>' +
             b('HDD Monitor (also useful on HDD-only NAS):') + '<br>' +
             'Even without an SSD volume, you can use the ' + b('HDD Monitor') + ' tab (read-only, all state in RAM <code>/tmp</code>) to see which processes, AppCentral packages, or network clients wake your mechanical drives from standby. Double-click any ' + b('Timeline') + ' row for full event details, or use ' + b('Export') + ' (JSON/CSV).<br><br>' +
             b('Important safety rules:') + '<br>' +
@@ -2428,6 +2430,29 @@ Ext.define('AS.ARC.apps.MountFix.Tweaks', {
         }
     },
 
+    getSwappinessModeHintHtml: function (mode) {
+        var descMap = {
+            default:
+                '<b>ADM Default (Off):</b> Leaves kernel <code>vm.swappiness</code>, <code>vfs_cache_pressure</code>, and writeback timers untouched on boot (ADM defaults).',
+            low_swap:
+                '<b>Low Swap (swappiness=1, vfs_cache_pressure=10):</b> Keeps filesystem metadata cached longer and extends dirty writeback to 60s to reduce HDD wakeups (recommended only with a UPS).',
+            emergency:
+                '<b>Emergency Only / Anti-HDD-Wakeup (swappiness=0, vfs_cache_pressure=100 + Docker cgroups):</b> Prevents anonymous pages (including Docker containers) from touching HDD swap unless RAM and cache are truly exhausted; extends dirty writeback to 60s (recommended only with a UPS).',
+        };
+        var text = descMap[mode] || descMap.default;
+        return (
+            text +
+            ' <a href="#" class="mf-tweaks-help-link" style="color:#007dff; text-decoration:underline;">See Quick Guide (?)</a>'
+        );
+    },
+
+    updateSwappinessModeHint: function (mode) {
+        var hintCmp = this.win && this.win.down('#tweaksVmHint');
+        if (hintCmp && hintCmp.update) {
+            hintCmp.update(this.getSwappinessModeHintHtml(mode));
+        }
+    },
+
     updateTweaksStatus: function (message, isError) {
         if (!this.win || this.win.isDestroyed) return;
         var statusCont = this.win.down('#tweaksStatusInfo');
@@ -2513,19 +2538,36 @@ Ext.define('AS.ARC.apps.MountFix.Tweaks', {
                 rt.swapTotalKB > 0
                     ? this.formatSwapMb(rt.swapUsedKB) + ' / ' + this.formatSwapMb(rt.swapTotalKB) + ' used'
                     : 'none active';
+            var vfsText = rt.vfsCachePressure !== undefined ? String(rt.vfsCachePressure) : 'unknown';
+            var dockerText = '';
+            if (rt.dockerCgroupCount > 0) {
+                dockerText =
+                    ' &nbsp;|&nbsp; Docker cgroups=0: <b>' +
+                    Ext.String.htmlEncode(String(rt.dockerCgroupZeroCount || 0)) +
+                    '/' +
+                    Ext.String.htmlEncode(String(rt.dockerCgroupCount)) +
+                    '</b>';
+            }
             vmStatus.update(
                 'Live: <b>vm.swappiness=' +
                     Ext.String.htmlEncode(rt.swappiness !== undefined ? String(rt.swappiness) : 'unknown') +
+                    '</b> &nbsp;|&nbsp; <b>vfs_cache_pressure=' +
+                    Ext.String.htmlEncode(vfsText) +
                     '</b> &nbsp;|&nbsp; Swap: <b>' +
                     Ext.String.htmlEncode(swapText) +
-                    '</b>',
+                    '</b>' +
+                    dockerText,
             );
         }
 
-        var sysctlChk = this.win.down('#chkSysctlTuning');
-        if (sysctlChk && sysctlChk.setValue) {
-            sysctlChk.setValue(!!cfg.enableSysctlTuning);
+        var cfgSwapMode = cfg.swappinessMode || (cfg.enableSysctlTuning ? 'low_swap' : 'default');
+        var swRg = this.win.down('#rgSwappinessMode');
+        if (swRg) {
+            if (swRg.suspendEvents) swRg.suspendEvents();
+            if (swRg.setValue) swRg.setValue({ swappinessMode: cfgSwapMode });
+            if (swRg.resumeEvents) swRg.resumeEvents();
         }
+        this.updateSwappinessModeHint(cfgSwapMode);
     },
 
     loadTweaksStatus: function (silent) {
@@ -2562,10 +2604,11 @@ Ext.define('AS.ARC.apps.MountFix.Tweaks', {
     applyTweaks: function () {
         var page = this;
         var rg = page.win && page.win.down('#rgCpuGovernor');
-        var sysctlChk = page.win && page.win.down('#chkSysctlTuning');
+        var swRg = page.win && page.win.down('#rgSwappinessMode');
         var rgVal = rg && rg.getValue ? rg.getValue() : null;
+        var swVal = swRg && swRg.getValue ? swRg.getValue() : null;
         var selectedGov = (rgVal && rgVal.cpuGovernor) || 'performance';
-        var enableSysctl = !!(sysctlChk && sysctlChk.getValue && sysctlChk.getValue());
+        var selectedSwapMode = (swVal && swVal.swappinessMode) || 'default';
 
         var actionMsg = 'Applying tweaks...';
         page.maskWindow(actionMsg);
@@ -2576,7 +2619,7 @@ Ext.define('AS.ARC.apps.MountFix.Tweaks', {
             enableFailureReturn: true,
             params: Ext.encode({
                 cpuGovernor: selectedGov,
-                enableSysctlTuning: enableSysctl,
+                swappinessMode: selectedSwapMode,
             }),
             success: function (json) {
                 page.applyTweaksDataToUI(json);
@@ -2678,7 +2721,7 @@ Ext.define('AS.ARC.apps.MountFix.Tweaks', {
                 },
                 {
                     xtype: 'fieldset',
-                    title: 'Memory & Writeback (Sysctl)',
+                    title: 'Memory & Swap (Sysctl)',
                     collapsible: false,
                     anchor: '100%',
                     layout: 'anchor',
@@ -2692,19 +2735,59 @@ Ext.define('AS.ARC.apps.MountFix.Tweaks', {
                             html: 'Loading memory status...',
                         },
                         {
-                            xtype: 'checkbox',
-                            name: 'enableSysctlTuning',
-                            itemId: 'chkSysctlTuning',
-                            boxLabel: 'Apply kernel VM/writeback sysctl tuning on boot (swappiness=1, vfs_cache_pressure=10, dirty_writeback=60s)',
-                            margin: '0 0 4 0',
+                            xtype: 'radiogroup',
+                            itemId: 'rgSwappinessMode',
+                            anchor: '100%',
+                            columns: 1,
+                            vertical: true,
+                            items: [
+                                {
+                                    boxLabel: 'ADM Default (Off)',
+                                    name: 'swappinessMode',
+                                    inputValue: 'default',
+                                    itemId: 'rbSwapDefault',
+                                    checked: true,
+                                },
+                                {
+                                    boxLabel: 'Low Swap (swappiness=1, vfs_cache_pressure=10)',
+                                    name: 'swappinessMode',
+                                    inputValue: 'low_swap',
+                                    itemId: 'rbSwapLow',
+                                },
+                                {
+                                    boxLabel: 'Emergency Only / Anti-HDD-Wakeup (swappiness=0, vfs_cache_pressure=100 + Docker cgroups)',
+                                    name: 'swappinessMode',
+                                    inputValue: 'emergency',
+                                    itemId: 'rbSwapEmergency',
+                                },
+                            ],
+                            listeners: {
+                                change: function (group, newVal) {
+                                    if (newVal && newVal.swappinessMode) {
+                                        fn.updateSwappinessModeHint(newVal.swappinessMode);
+                                    }
+                                },
+                            },
                         },
                         {
                             xtype: 'component',
                             itemId: 'tweaksVmHint',
                             anchor: '100%',
-                            margin: '2 0 4 0',
+                            margin: '6 0 4 0',
                             style: 'font-size: 11px; color: #4b5563; line-height: 16px;',
-                            html: 'Applied on NAS boot only (<code>S02MountFix</code>). Extending dirty writeback to 60s reduces HDD wakeups; recommended only with a UPS.',
+                            html: fn.getSwappinessModeHintHtml('default'),
+                            listeners: {
+                                afterrender: function (cmp) {
+                                    if (cmp.el && cmp.el.on) {
+                                        cmp.el.on('click', function (e, target) {
+                                            if (target && target.className && target.className.indexOf('mf-tweaks-help-link') !== -1) {
+                                                e.preventDefault();
+                                                fn.showHelpDialog();
+                                            }
+                                        });
+                                    }
+                                },
+                            },
                         },
                     ],
                 },

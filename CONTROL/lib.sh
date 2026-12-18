@@ -9,6 +9,8 @@ MOUNTS_LIST_FILE="${MOUNTS_LIST_FILE:-$(dirname "$CONFIG_FILE")/mounts.list}"
 PROC_ROOT="${PROC_ROOT:-/proc}"
 PROC_MOUNTS="${PROC_MOUNTS:-/proc/mounts}"
 CPU_SYS_DIR="${CPU_SYS_DIR:-/sys/devices/system/cpu}"
+SYSCTL_BIN="${SYSCTL_BIN:-sysctl}"
+CGROUP_MEM_DIR="${CGROUP_MEM_DIR:-/sys/fs/cgroup/memory}"
 
 get_app_plugin_path() {
     printf '%s/%s/%s/%s\n' "$DIR_VOL1" "$DIR_PLUGINS" "$DIR_APP_CENTRAL" "$1"
@@ -299,6 +301,113 @@ is_sysctl_tuning_enabled() {
     local cfg="${1:-$CONFIG_FILE}"
     [ -f "$cfg" ] || return 1
     grep -qE '"enableSysctlTuning"[[:space:]]*:[[:space:]]*true' "$cfg" 2>/dev/null
+}
+
+# Whitelist supported swappiness / VM memory modes
+validate_swappiness_mode() {
+    case "${1:-}" in
+        default|low_swap|emergency) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Read configured swappinessMode from mountfix.conf without jq.
+# Falls back to low_swap when legacy enableSysctlTuning=true is present, else default.
+get_configured_swappiness_mode() {
+    local cfg="${1:-$CONFIG_FILE}"
+    local raw=""
+    if [ -f "$cfg" ]; then
+        raw=$(grep -oE '"swappinessMode"[[:space:]]*:[[:space:]]*"[^"]*"' "$cfg" 2>/dev/null | head -n 1 | sed 's/.*"swappinessMode"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/')
+    fi
+    if validate_swappiness_mode "$raw"; then
+        printf '%s\n' "$raw"
+    elif [ -f "$cfg" ] && is_sysctl_tuning_enabled "$cfg"; then
+        printf 'low_swap\n'
+    else
+        printf 'default\n'
+    fi
+}
+
+# Propagate swappiness value to existing Docker cgroup v1 memory controllers (best-effort)
+apply_docker_cgroup_swappiness() {
+    local val="${1:-}"
+    local docker_dir="${CGROUP_MEM_DIR}/docker"
+    local f count=0
+    case "$val" in
+        0|1|60) ;;
+        *) return 1 ;;
+    esac
+    [ -d "$docker_dir" ] || { printf '0\n'; return 0; }
+    for f in "$docker_dir/memory.swappiness" "$docker_dir"/*/memory.swappiness; do
+        [ -f "$f" ] || continue
+        if printf '%s\n' "$val" > "$f" 2>/dev/null; then
+            count=$((count + 1))
+        fi
+    done
+    printf '%d\n' "$count"
+    return 0
+}
+
+# Resolve a working sysctl binary even when CGI PATH omits /sbin or /usr/sbin
+resolve_sysctl_bin() {
+    local candidate="${SYSCTL_BIN:-sysctl}"
+    if [ -x "$candidate" ]; then
+        printf '%s\n' "$candidate"
+        return 0
+    fi
+    if command -v "$candidate" >/dev/null 2>&1; then
+        command -v "$candidate"
+        return 0
+    fi
+    if [ "$candidate" = "sysctl" ]; then
+        for candidate in /sbin/sysctl /usr/sbin/sysctl /bin/sysctl /usr/bin/sysctl; do
+            if [ -x "$candidate" ]; then
+                printf '%s\n' "$candidate"
+                return 0
+            fi
+        done
+    fi
+    return 1
+}
+
+# Apply a validated swappiness/VM mode via sysctl (and Docker cgroups when applicable).
+# Pass restore_default=1 to restore ADM defaults when switching back to 'default'.
+apply_swappiness_mode_value() {
+    local mode="${1:-}"
+    local restore_default="${2:-0}"
+    local sysctl_cmd rc=0
+    validate_swappiness_mode "$mode" || return 1
+
+    if [ "$mode" = "default" ] && [ "$restore_default" != "1" ]; then
+        return 0
+    fi
+
+    sysctl_cmd=$(resolve_sysctl_bin) || return 1
+
+    case "$mode" in
+        default)
+            "$sysctl_cmd" -w vm.swappiness=60 >/dev/null 2>&1 || rc=1
+            "$sysctl_cmd" -w vm.vfs_cache_pressure=100 >/dev/null 2>&1 || rc=1
+            "$sysctl_cmd" -w vm.dirty_writeback_centisecs=500 >/dev/null 2>&1 || rc=1
+            "$sysctl_cmd" -w vm.dirty_expire_centisecs=3000 >/dev/null 2>&1 || rc=1
+            apply_docker_cgroup_swappiness 60 >/dev/null 2>&1 || true
+            ;;
+        low_swap)
+            "$sysctl_cmd" -w vm.swappiness=1 >/dev/null 2>&1 || rc=1
+            "$sysctl_cmd" -w vm.vfs_cache_pressure=10 >/dev/null 2>&1 || rc=1
+            "$sysctl_cmd" -w vm.dirty_writeback_centisecs=6000 >/dev/null 2>&1 || rc=1
+            "$sysctl_cmd" -w vm.dirty_expire_centisecs=6000 >/dev/null 2>&1 || rc=1
+            apply_docker_cgroup_swappiness 1 >/dev/null 2>&1 || true
+            ;;
+        emergency)
+            "$sysctl_cmd" -w vm.swappiness=0 >/dev/null 2>&1 || rc=1
+            "$sysctl_cmd" -w vm.vfs_cache_pressure=100 >/dev/null 2>&1 || rc=1
+            "$sysctl_cmd" -w vm.dirty_writeback_centisecs=6000 >/dev/null 2>&1 || rc=1
+            "$sysctl_cmd" -w vm.dirty_expire_centisecs=6000 >/dev/null 2>&1 || rc=1
+            apply_docker_cgroup_swappiness 0 >/dev/null 2>&1 || true
+            ;;
+    esac
+    return "$rc"
 }
 
 # Whitelist NAS-appropriate CPU frequency governors (excludes powersave/userspace/ondemand)

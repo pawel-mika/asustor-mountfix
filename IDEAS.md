@@ -180,7 +180,7 @@ Allow installing MountFix on ARM-based ASUSTOR NAS models (especially 64-bit `ar
 
 ## 5. Kernel VM Sysctl & Swappiness Modes
 
-> **Status:** **In Live Testing & Proposed Expansion** (started `2026-12-17` on AS5304T / ADM 5.1.5, kernel `6.6.x`).
+> **Status:** **Implemented** (`CONTROL/lib.sh`, `CONTROL/start-stop.sh`, `webman/scripts/common.sh`, `webman/mf_tweaks.js`, `webman/mf_actions.js`, `etc/mountfix.conf`, `tests/test_tweaks.sh`, `tests/test_lifecycle.sh`, `tests/test_ui_build.sh`) — 3-mode `swappinessMode` selector (`default`, `low_swap`, `emergency` with Docker cgroup v1 `memory.swappiness` sync), immediate Apply + `jq`-free boot persistence, backward-compatible `enableSysctlTuning` fallback, and live `vfs_cache_pressure` / Docker cgroup telemetry.
 
 ### 5.1 Field Findings (`swappiness=0` & Docker cgroups)
 - **Observation:** With MountFix's current `sysctl` defaults (`vm.swappiness=1`, `vm.vfs_cache_pressure=10`), idle process pages (e.g. `homepage` Next.js, `defenderd`, `python3.14`) still get pushed into HDD swap (`/dev/md126`) during page-cache spikes despite >11 GB available RAM. Later access to those apps reads from `/dev/md126` and wakes sleeping HDDs.

@@ -1072,14 +1072,20 @@ assert.strictEqual(rgCfg.itemId, 'rgCpuGovernor');
 const govValues = Array.from(rgCfg.items, (r) => r.inputValue);
 assert.deepStrictEqual(govValues, ['performance', 'schedutil', 'conservative'], 'Tweaks must expose only performance, schedutil, conservative');
 
+const swRgCfg = twPanel.cfg.items[1].items[1];
+assert.strictEqual(swRgCfg.itemId, 'rgSwappinessMode');
+const swValues = Array.from(swRgCfg.items, (r) => r.inputValue);
+assert.deepStrictEqual(swValues, ['default', 'low_swap', 'emergency'], 'Tweaks must expose exactly default, low_swap, emergency swappiness modes');
+
 const twState = {
     cpuStatus: '',
     cpuHint: '',
     vmStatus: '',
+    vmHint: '',
     statusMsg: '',
     statusErr: false,
     applyDisabled: false,
-    sysctl: false,
+    swMode: 'default',
     gov: 'performance',
     disabled: { performance: false, schedutil: false, conservative: false },
 };
@@ -1096,8 +1102,16 @@ function makeTwPage() {
                 if (sel === '#tweaksCpuStatus') return { update(h) { twState.cpuStatus = h; } };
                 if (sel === '#tweaksCpuHint') return { update(h) { twState.cpuHint = h; } };
                 if (sel === '#tweaksVmStatus') return { update(h) { twState.vmStatus = h; } };
+                if (sel === '#tweaksVmHint') return { update(h) { twState.vmHint = h; } };
                 if (sel === '#tweaksStatusInfo') return { update(h) { twState.statusMsg = h; }, el: { setStyle() {}, setOpacity() {} } };
-                if (sel === '#chkSysctlTuning') return { setValue(v) { twState.sysctl = !!v; }, getValue: () => twState.sysctl };
+                if (sel === '#rgSwappinessMode') {
+                    return {
+                        suspendEvents() {},
+                        resumeEvents() {},
+                        setValue(obj) { twState.swMode = obj.swappinessMode; },
+                        getValue: () => ({ swappinessMode: twState.swMode }),
+                    };
+                }
                 if (sel === '#rgCpuGovernor') {
                     return {
                         suspendEvents() {},
@@ -1121,39 +1135,47 @@ const twPage = makeTwPage();
 twAjaxCalls = 0;
 twNextResp = {
     success: true,
-    config: { cpuGovernor: 'schedutil', enableSysctlTuning: true },
+    config: { cpuGovernor: 'schedutil', swappinessMode: 'emergency', enableSysctlTuning: true },
     runtime: {
         cpuFreqSupported: true,
         activeGovernor: 'schedutil',
         availableGovernors: ['performance', 'schedutil'],
         allowedGovernors: ['performance', 'schedutil', 'conservative'],
         coreFreqsMhz: [1630, 1720],
-        swappiness: '1',
+        swappiness: '0',
+        vfsCachePressure: '100',
         swapUsedKB: 0,
         swapTotalKB: 2097148,
+        dockerCgroupCount: 4,
+        dockerCgroupZeroCount: 4,
     },
 };
 twPage.loadTweaksStatus(false);
 assert.strictEqual(twAjaxCalls, 1);
 assert.strictEqual(twLastAjax.method, 'GET');
 assert.strictEqual(twState.gov, 'schedutil');
-assert.strictEqual(twState.sysctl, true);
+assert.strictEqual(twState.swMode, 'emergency');
 assert.strictEqual(twState.disabled.performance, false);
 assert.strictEqual(twState.disabled.schedutil, false);
 assert.strictEqual(twState.disabled.conservative, true, 'Unavailable governor radio must be disabled');
 assert(twState.cpuStatus.includes('schedutil') && twState.cpuStatus.includes('1630'), 'Live CPU status must show active governor and MHz');
-assert(twState.vmStatus.includes('vm.swappiness=1'), 'Live VM status must show swappiness');
+assert(twState.vmStatus.includes('vm.swappiness=0'), 'Live VM status must show swappiness');
+assert(twState.vmStatus.includes('vfs_cache_pressure=100'), 'Live VM status must show vfs_cache_pressure');
+assert(twState.vmStatus.includes('Docker cgroups=0:') && twState.vmStatus.includes('4/4'), 'Live VM status must show Docker cgroup sync count');
+assert(twState.vmHint.includes('Emergency Only') && twState.vmHint.includes('mf-tweaks-help-link'), 'VM hint must describe emergency mode and link to Quick Guide');
 
 // Radio change updates hint ONLY with zero AJAX calls (Apply-only contract)
 twAjaxCalls = 0;
 twPage.updateCpuGovernorHint('performance');
+twPage.updateSwappinessModeHint('low_swap');
 assert.strictEqual(twAjaxCalls, 0, 'Changing radio selection must NOT send AJAX');
 assert(twState.cpuHint.includes('ADM Default') || twState.cpuHint.includes('maximum'), 'Hint must describe selected governor');
+assert(twState.vmHint.includes('Low Swap') && twState.vmHint.includes('UPS'), 'Hint must describe low_swap mode and UPS caveat');
 
 // Unsupported cpufreq disables all 3 radios and shows notice
 twNextResp = {
     success: true,
-    config: { cpuGovernor: 'performance', enableSysctlTuning: false },
+    config: { cpuGovernor: 'performance', swappinessMode: 'default', enableSysctlTuning: false },
     runtime: {
         cpuFreqSupported: false,
         activeGovernor: '',
@@ -1161,8 +1183,11 @@ twNextResp = {
         allowedGovernors: ['performance', 'schedutil', 'conservative'],
         coreFreqsMhz: [],
         swappiness: '60',
+        vfsCachePressure: '100',
         swapUsedKB: 0,
         swapTotalKB: 0,
+        dockerCgroupCount: 0,
+        dockerCgroupZeroCount: 0,
     },
 };
 twPage.loadTweaksStatus(true);
@@ -1170,14 +1195,15 @@ assert.strictEqual(twState.disabled.performance, true);
 assert.strictEqual(twState.disabled.schedutil, true);
 assert.strictEqual(twState.disabled.conservative, true);
 assert(twState.cpuStatus.toLowerCase().includes('unavailable'), 'Unsupported host must show unavailable notice');
+assert(!twState.vmStatus.includes('Docker cgroups'), 'Docker cgroup readout must be omitted when dockerCgroupCount is 0');
 
-// applyTweaks sends POST with {cpuGovernor, enableSysctlTuning} and unmasks on failure
+// applyTweaks sends POST with {cpuGovernor, swappinessMode} and unmasks on failure
 twState.gov = 'schedutil';
-twState.sysctl = true;
+twState.swMode = 'emergency';
 twNextResp = { success: false, error: 'CPU governor not available' };
 twPage.applyTweaks();
 assert.strictEqual(twLastAjax.method, 'POST', 'applyTweaks must use POST');
-assert.deepStrictEqual(JSON.parse(twLastAjax.params), { cpuGovernor: 'schedutil', enableSysctlTuning: true });
+assert.deepStrictEqual(JSON.parse(twLastAjax.params), { cpuGovernor: 'schedutil', swappinessMode: 'emergency' });
 assert.strictEqual(twPage.maskStack.length, 0, 'applyTweaks must unmask on failure');
 assert(twState.statusMsg.includes('CPU governor not available'), 'applyTweaks must surface backend error');
 
@@ -1188,8 +1214,8 @@ twPage.loadTweaksStatus(false);
 assert.strictEqual(twState.applyDisabled, true, 'loadTweaksStatus failure must disable #btnTweaksApply to prevent overwriting saved config with defaults');
 twNextResp = {
     success: true,
-    config: { cpuGovernor: 'performance', enableSysctlTuning: false },
-    runtime: { cpuFreqSupported: true, activeGovernor: 'performance', availableGovernors: ['performance'], allowedGovernors: ['performance', 'schedutil', 'conservative'], coreFreqsMhz: [2400], swappiness: '60', swapUsedKB: 0, swapTotalKB: 0 },
+    config: { cpuGovernor: 'performance', swappinessMode: 'default', enableSysctlTuning: false },
+    runtime: { cpuFreqSupported: true, activeGovernor: 'performance', availableGovernors: ['performance'], allowedGovernors: ['performance', 'schedutil', 'conservative'], coreFreqsMhz: [2400], swappiness: '60', vfsCachePressure: '100', swapUsedKB: 0, swapTotalKB: 0, dockerCgroupCount: 0, dockerCgroupZeroCount: 0 },
 };
 twPage.loadTweaksStatus(true);
 assert.strictEqual(twState.applyDisabled, false, 'loadTweaksStatus success must re-enable #btnTweaksApply');
@@ -1202,9 +1228,10 @@ assert.strictEqual(twState.statusMsg, 'unchanged', 'updateTweaksStatus must guar
 EOF
 fi
 
-# Static checks for 80% desktop width and Export button
+# Static checks for 80% desktop width, Export button, and Quick Guide swappiness docs
 grep -q "Math.floor(vw \* 0.8)" "webman/mf_core.js" || { echo "FAIL: mf_core.js must use 80% viewport width"; exit 1; }
 grep -q "itemId: 'btnDwExport'" "webman/mf_diskwatch.js" || { echo "FAIL: mf_diskwatch.js must define #btnDwExport"; exit 1; }
+grep -q "Emergency Only / Anti-HDD-Wakeup" "webman/mf_actions.js" || { echo "FAIL: mf_actions.js Quick Guide must document Emergency Only swappiness mode"; exit 1; }
 
 echo "PASS: UI build verification passed."
 

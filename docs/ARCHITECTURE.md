@@ -188,7 +188,7 @@ ADM enforces a 60-second per-script shutdown timeout (`/etc/script/script_trap.s
 
 ### 4.4 Shared Library (`CONTROL/lib.sh`)
 
-`CONTROL/lib.sh` is the single POSIX/BusyBox `ash` library sourced by `CONTROL/start-stop.sh`, `CONTROL/post-install.sh`, `CONTROL/pre-uninstall.sh`, and `webman/scripts/common.sh`. It holds path builders, validators (`validate_app_name`, `validate_target_volume`, `validate_mount_pair`, `is_protected_app` — `MountFix` can never be relocated, `validate_cpu_governor`), `is_mounted`, `is_app_bind_mounted`, `pids_using_paths`, `json_escape`, `is_sysctl_tuning_enabled`, CPU governor helpers (`get_configured_cpu_governor`, `is_cpu_governor_available`, `apply_cpu_governor_value`), and the `mounts.list` helpers. Paths are overridable by environment variables (`MF_ROOT`, `CONFIG_FILE`, `PROC_ROOT`, `DIR_VOL1`, `CPU_SYS_DIR`, …) so tests run against temp dirs.
+`CONTROL/lib.sh` is the single POSIX/BusyBox `ash` library sourced by `CONTROL/start-stop.sh`, `CONTROL/post-install.sh`, `CONTROL/pre-uninstall.sh`, and `webman/scripts/common.sh`. It holds path builders, validators (`validate_app_name`, `validate_target_volume`, `validate_mount_pair`, `is_protected_app` — `MountFix` can never be relocated, `validate_cpu_governor`, `validate_swappiness_mode`), `is_mounted`, `is_app_bind_mounted`, `pids_using_paths`, `json_escape`, `is_sysctl_tuning_enabled`, swappiness/VM helpers (`get_configured_swappiness_mode`, `apply_docker_cgroup_swappiness`, `apply_swappiness_mode_value`), CPU governor helpers (`get_configured_cpu_governor`, `is_cpu_governor_available`, `apply_cpu_governor_value`), and the `mounts.list` helpers. Paths are overridable by environment variables (`MF_ROOT`, `CONFIG_FILE`, `PROC_ROOT`, `DIR_VOL1`, `CPU_SYS_DIR`, `CGROUP_MEM_DIR`, `SYSCTL_BIN`, …) so tests run against temp dirs.
 
 ### 4.5 CGI Security & Response Contract
 
@@ -197,7 +197,7 @@ ADM enforces a 60-second per-script shutdown timeout (`/etc/script/script_trap.s
 - `mount_app` and `unmount_app` atomically sync `etc/mountfix.conf` and `etc/mounts.list` (`update_mountfix_app_config`), and `validate.cgi` supports two-tier loading (`mode=fast` for instant `< 50 ms` mount/config state with zero `du`, and `mode=sizes` for cached/batched `du -sk` sizes via `/tmp/mountfix_sizes.cache` with 10-minute TTL and `refresh=1` bypass, while defaulting to backward-compatible `mode=full`).
 - **Two-Tier Validation & Optimistic UI (`IDEAS.md` §1 C / D.2):** On full sweeps, `mf_actions.js` issues `mode=fast` first (unlocking action buttons as soon as mount/config state arrives) and immediately follows with a non-blocking `mode=sizes` request guarded by a monotonic `_validateSeq` counter. A **Refresh** button (`#btnRefresh`) next to the volume selector forces `refresh=1`. Successful `mount`, `unmount`, and `delete_target` responses update the ExtJS grid record optimistically before running silent background reconciliation.
 - All responses go through `send_json` / `send_json_error` (`Content-Type: application/json`, escaped strings). Unknown `act` returns `{"success": false, "error": "Invalid action"}`.
-- `save_mountfix_config` accepts `{targetVolume, selectedApps:[{name}], enableSysctlTuning, cpuGovernor}` with a valid volume, existing non-protected packages, optional boolean `enableSysctlTuning`, and optional `cpuGovernor` (`performance|schedutil|conservative`). When `enableSysctlTuning` or `cpuGovernor` is omitted by the **App Relocation** tab, existing values in `mountfix.conf` are preserved (defaulting to `false` / `"performance"`). Conversely, `save_mountfix_tweaks` preserves `targetVolume` and `selectedApps`.
+- `save_mountfix_config` accepts `{targetVolume, selectedApps:[{name}], enableSysctlTuning, swappinessMode, cpuGovernor}` with a valid volume, existing non-protected packages, optional boolean `enableSysctlTuning`, optional `swappinessMode` (`default|low_swap|emergency`), and optional `cpuGovernor` (`performance|schedutil|conservative`). When tweak keys are omitted by the **App Relocation** tab, existing values in `mountfix.conf` are preserved (defaulting to `false` / `"default"` / `"performance"`, with legacy `enableSysctlTuning: true` mapping to `"low_swap"`). Conversely, `save_mountfix_tweaks` preserves `targetVolume` and `selectedApps` and keeps `enableSysctlTuning` synchronized with `swappinessMode`.
 - ADM's `AS.ARC.ajax` calls `failure(json)` whenever the top-level `success` is `false`; the UI reads `json.result.target_exists` / `json.result.error` there.
 - Volume detection (`get_volume_rotational`) resolves SATA (`sdd4` → `sdd`) and NVMe/MMC (`nvme0n1p1` → `nvme0n1`) partitions, and `get_volumes_json` uses `df -Ph`.
 
@@ -223,12 +223,12 @@ MountFix includes a read-only background observer (`webman/scripts/diskwatch.sh`
 
 ---
 
-## 6. Tweaks & CPU Frequency Governor Flow (`tweaks.cgi` / `mf_tweaks.js`)
+## 6. Tweaks: CPU Frequency Governor & Swappiness Modes (`tweaks.cgi` / `mf_tweaks.js`)
 
 MountFix isolates system-level tuning in a dedicated **Tweaks** tab (`webman/mf_tweaks.js`, backed by `webman/tweaks.cgi`, `webman/scripts/common.sh`, and `CONTROL/lib.sh`):
 
-- **Dynamic capability detection:** `get_tweaks_status_json()` reads `/sys/devices/system/cpu/cpu0/cpufreq/{scaling_governor,scaling_available_governors}`, per-core `scaling_cur_freq` (converted from kHz to MHz), `/proc/sys/vm/swappiness`, and `/proc/swaps`. Only the 3 NAS-safe governors (`performance`, `schedutil`, `conservative`) are exposed; unsupported options are disabled automatically in the UI and rejected server-side before modifying `mountfix.conf`.
-- **Apply-only & `jq`-free boot persistence:** UI selections only update inline hints until the user clicks **Apply**, which persists `{cpuGovernor, enableSysctlTuning}` (preserving `targetVolume`/`selectedApps`) and immediately writes `scaling_governor` across all CPU policies. On NAS boot, `CONTROL/start-stop.sh start` reads `cpuGovernor` without `jq` via `get_configured_cpu_governor()` and reapplies it (never touching governors on `stop`/shutdown).
+- **Dynamic capability detection & telemetry:** `get_tweaks_status_json()` reads `/sys/devices/system/cpu/cpu0/cpufreq/{scaling_governor,scaling_available_governors}`, per-core `scaling_cur_freq` (converted from kHz to MHz), `/proc/sys/vm/swappiness`, `/proc/sys/vm/vfs_cache_pressure`, `/proc/swaps`, and Docker cgroup v1 `memory.swappiness` counts under `/sys/fs/cgroup/memory/docker`. Only the 3 NAS-safe governors (`performance`, `schedutil`, `conservative`) and 3 swappiness modes (`default`, `low_swap`, `emergency`) are exposed; unsupported governors are disabled automatically in the UI and rejected server-side before modifying `mountfix.conf`.
+- **Apply-only & `jq`-free boot persistence:** UI selections only update inline hints until the user clicks **Apply**, which persists `{cpuGovernor, swappinessMode, enableSysctlTuning}` (preserving `targetVolume`/`selectedApps`), immediately writes `scaling_governor` across all CPU policies, and applies `swappinessMode` via `sysctl` + Docker cgroup v1 `memory.swappiness` (`emergency` sets `0`; transitioning back to `default` restores ADM defaults, while staying in `default` is a no-op). On NAS boot, `CONTROL/start-stop.sh start` reads `cpuGovernor` and `swappinessMode` without `jq` (`get_configured_cpu_governor()`, `get_configured_swappiness_mode()` with legacy `enableSysctlTuning: true` → `low_swap` fallback) and reapplies them (never touching governors or sysctl on `stop`/shutdown).
 
 ```mermaid
 sequenceDiagram
@@ -238,23 +238,24 @@ sequenceDiagram
     participant CGI as tweaks.cgi
     participant Script as common.sh / lib.sh
     participant Conf as etc/mountfix.conf
-    participant Sysfs as /sys/.../cpufreq
+    participant Sysfs as cpufreq / sysctl / Docker cgroup
 
     User->>FE: Open Tweaks tab (or click Refresh)
     FE->>CGI: GET tweaks.cgi?act=get&sid=...
     CGI->>Script: get_tweaks_status_json()
-    Script->>Conf: Read cpuGovernor & enableSysctlTuning
-    Script->>Sysfs: Read scaling_governor, available_governors, cur_freq
+    Script->>Conf: Read cpuGovernor & swappinessMode (jq-free fallback)
+    Script->>Sysfs: Read cpufreq, swappiness, vfs_cache_pressure, swaps, docker cgroups
     Script-->>CGI: config + runtime JSON
     CGI-->>FE: HTTP 200 JSON
-    FE->>FE: Render live MHz/swappiness & disable unsupported radios
+    FE->>FE: Render live MHz/VM/Docker status & disable unsupported radios
 
-    User->>FE: Select governor / sysctl, click Apply
+    User->>FE: Select governor / swappiness mode, click Apply
     FE->>CGI: POST tweaks.cgi?act=apply&sid=...
     CGI->>Script: save_mountfix_tweaks(body)
-    Script->>Script: validate_cpu_governor() + is_cpu_governor_available()
+    Script->>Script: validate_cpu_governor() + validate_swappiness_mode()
     Script->>Conf: Merge tweak keys (preserving targetVolume & selectedApps)
     Script->>Sysfs: apply_cpu_governor_value() -> cpu[0-9]*/cpufreq/scaling_governor
+    Script->>Sysfs: apply_swappiness_mode_value() -> sysctl + docker*/memory.swappiness
     Script->>Script: get_tweaks_status_json()
     CGI-->>FE: HTTP 200 JSON (updated config + runtime)
     FE->>User: Refresh live status & show confirmation
