@@ -2426,7 +2426,8 @@ Ext.define('AS.ARC.apps.MountFix.Tweaks', {
     },
 
     updateTweaksStatus: function (message, isError) {
-        var statusCont = this.win && this.win.down('#tweaksStatusInfo');
+        if (!this.win || this.win.isDestroyed) return;
+        var statusCont = this.win.down('#tweaksStatusInfo');
         if (!statusCont) return;
 
         if (!message) {
@@ -2535,12 +2536,20 @@ Ext.define('AS.ARC.apps.MountFix.Tweaks', {
             method: 'GET',
             enableFailureReturn: true,
             success: function (json) {
+                var btnApply = page.win && !page.win.isDestroyed && page.win.down('#btnTweaksApply');
+                if (btnApply && btnApply.setDisabled) {
+                    btnApply.setDisabled(false);
+                }
                 page.applyTweaksDataToUI(json);
                 if (!silent) {
                     page.updateTweaksStatus('', false);
                 }
             },
             failure: function (json) {
+                var btnApply = page.win && !page.win.isDestroyed && page.win.down('#btnTweaksApply');
+                if (btnApply && btnApply.setDisabled) {
+                    btnApply.setDisabled(true);
+                }
                 var err = (json && json.result && json.result.error) || (json && json.error) || 'Failed to load tweaks status';
                 page.updateTweaksStatus('Error: ' + err, true);
             },
@@ -2587,16 +2596,15 @@ Ext.define('AS.ARC.apps.MountFix.Tweaks', {
             title: 'Tweaks',
             cls: 'as-page-panel',
             border: false,
-            layout: {
-                type: 'vbox',
-                align: 'stretch',
-            },
+            layout: 'anchor',
+            autoScroll: true,
             bodyPadding: '8 16',
             items: [
                 {
                     xtype: 'fieldset',
                     title: 'CPU Frequency Governor',
                     collapsible: false,
+                    anchor: '100%',
                     layout: 'anchor',
                     margin: '0 0 10 0',
                     items: [
@@ -2669,6 +2677,7 @@ Ext.define('AS.ARC.apps.MountFix.Tweaks', {
                     xtype: 'fieldset',
                     title: 'Memory & Writeback (Sysctl)',
                     collapsible: false,
+                    anchor: '100%',
                     layout: 'anchor',
                     items: [
                         {

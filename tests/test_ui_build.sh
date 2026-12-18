@@ -1063,6 +1063,10 @@ assert(twProto, 'MountFix.Tweaks definition not captured');
 const twPanel = twProto.createTweaksPanel.call(twProto);
 assert.strictEqual(twPanel.cfg.itemId, 'tweaksPanel');
 assert.strictEqual(twPanel.cfg.title, 'Tweaks');
+assert.strictEqual(twPanel.cfg.layout, 'anchor', 'Tweaks panel must use anchor layout (not vbox) to avoid ADM 5.1.5 multi-row fieldset clipping');
+assert.strictEqual(twPanel.cfg.autoScroll, true, 'Tweaks panel must enable autoScroll for smaller viewports');
+assert.strictEqual(twPanel.cfg.items[0].anchor, '100%', 'CPU fieldset must set anchor: 100%');
+assert.strictEqual(twPanel.cfg.items[1].anchor, '100%', 'Memory fieldset must set anchor: 100%');
 const rgCfg = twPanel.cfg.items[0].items[1];
 assert.strictEqual(rgCfg.itemId, 'rgCpuGovernor');
 const govValues = Array.from(rgCfg.items, (r) => r.inputValue);
@@ -1074,6 +1078,7 @@ const twState = {
     vmStatus: '',
     statusMsg: '',
     statusErr: false,
+    applyDisabled: false,
     sysctl: false,
     gov: 'performance',
     disabled: { performance: false, schedutil: false, conservative: false },
@@ -1104,7 +1109,7 @@ function makeTwPage() {
                 if (sel === '#rbGovPerformance') return { setDisabled(v) { twState.disabled.performance = !!v; } };
                 if (sel === '#rbGovSchedutil') return { setDisabled(v) { twState.disabled.schedutil = !!v; } };
                 if (sel === '#rbGovConservative') return { setDisabled(v) { twState.disabled.conservative = !!v; } };
-                if (sel === '#btnTweaksApply') return { setDisabled() {} };
+                if (sel === '#btnTweaksApply') return { setDisabled(v) { twState.applyDisabled = !!v; } };
                 return null;
             },
         },
@@ -1175,6 +1180,25 @@ assert.strictEqual(twLastAjax.method, 'POST', 'applyTweaks must use POST');
 assert.deepStrictEqual(JSON.parse(twLastAjax.params), { cpuGovernor: 'schedutil', enableSysctlTuning: true });
 assert.strictEqual(twPage.maskStack.length, 0, 'applyTweaks must unmask on failure');
 assert(twState.statusMsg.includes('CPU governor not available'), 'applyTweaks must surface backend error');
+
+// loadTweaksStatus failure disables #btnTweaksApply; subsequent success re-enables it
+twState.applyDisabled = false;
+twNextResp = { success: false, error: 'Transient load failure' };
+twPage.loadTweaksStatus(false);
+assert.strictEqual(twState.applyDisabled, true, 'loadTweaksStatus failure must disable #btnTweaksApply to prevent overwriting saved config with defaults');
+twNextResp = {
+    success: true,
+    config: { cpuGovernor: 'performance', enableSysctlTuning: false },
+    runtime: { cpuFreqSupported: true, activeGovernor: 'performance', availableGovernors: ['performance'], allowedGovernors: ['performance', 'schedutil', 'conservative'], coreFreqsMhz: [2400], swappiness: '60', swapUsedKB: 0, swapTotalKB: 0 },
+};
+twPage.loadTweaksStatus(true);
+assert.strictEqual(twState.applyDisabled, false, 'loadTweaksStatus success must re-enable #btnTweaksApply');
+
+// updateTweaksStatus safely no-ops when window is destroyed
+twPage.win.isDestroyed = true;
+twState.statusMsg = 'unchanged';
+twPage.updateTweaksStatus('should not write', false);
+assert.strictEqual(twState.statusMsg, 'unchanged', 'updateTweaksStatus must guard against destroyed window');
 EOF
 fi
 
