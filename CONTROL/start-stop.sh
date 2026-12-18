@@ -72,6 +72,33 @@ apply_sysctl_tuning() {
     "$SYSCTL_BIN" -w vm.dirty_expire_centisecs=6000 2>/dev/null || true
 }
 
+apply_cpu_governor() {
+    local target_gov current_gov
+    local gov_file="${CPU_SYS_DIR}/cpu0/cpufreq/scaling_governor"
+    target_gov=$(get_configured_cpu_governor)
+
+    if [ ! -r "$gov_file" ]; then
+        log_msg "CPU frequency scaling unavailable ($gov_file missing); skipping governor setup."
+        return 0
+    fi
+
+    current_gov=$(tr -d ' \t\r\n' < "$gov_file" 2>/dev/null || echo "unknown")
+    if [ "$current_gov" = "$target_gov" ]; then
+        log_msg "CPU governor already set to ${target_gov}; skipping."
+        return 0
+    fi
+
+    if ! is_cpu_governor_available "$target_gov"; then
+        log_warn "Configured CPU governor '${target_gov}' is not available on this kernel; leaving '${current_gov}'."
+        return 0
+    fi
+
+    log_msg "Applying CPU governor: ${current_gov} -> ${target_gov}"
+    if ! apply_cpu_governor_value "$target_gov"; then
+        log_warn "Failed to apply CPU governor '${target_gov}' to all CPU cores."
+    fi
+}
+
 is_system_shutdown() {
     [ -f "$HALT_ACTION_FILE" ] || return 1
     local action
@@ -154,6 +181,7 @@ collect_stop_entries() {
 do_start() {
     local mounts src tgt
     apply_sysctl_tuning
+    apply_cpu_governor
 
     mounts=$(get_mount_configs)
     if [ $? -ne 0 ]; then

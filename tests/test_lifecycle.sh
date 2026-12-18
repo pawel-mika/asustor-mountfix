@@ -15,10 +15,10 @@ sh -n "$REPO_ROOT/CONTROL/pre-install.sh"
 sh -n "$REPO_ROOT/CONTROL/pre-uninstall.sh"
 sh -n "$REPO_ROOT/CONTROL/post-install.sh"
 
-# 2. Default etc/mountfix.conf has no pre-selected apps or target volume and sysctl tuning off (F10, F11)
+# 2. Default etc/mountfix.conf has no pre-selected apps or target volume, sysctl off, and cpuGovernor=performance (F10, F11)
 echo "Test 1: Default etc/mountfix.conf is clean..."
-jq -e '.targetVolume == "" and (.selectedApps | type == "array" and length == 0) and .enableSysctlTuning == false' "$REPO_ROOT/etc/mountfix.conf" >/dev/null \
-    || fail "etc/mountfix.conf must ship with empty targetVolume, empty selectedApps, and enableSysctlTuning=false"
+jq -e '.targetVolume == "" and (.selectedApps | type == "array" and length == 0) and .enableSysctlTuning == false and .cpuGovernor == "performance"' "$REPO_ROOT/etc/mountfix.conf" >/dev/null \
+    || fail "etc/mountfix.conf must ship with empty targetVolume, empty selectedApps, enableSysctlTuning=false, and cpuGovernor=performance"
 
 # 3. pre-install.sh adds Entware bin dir to PATH and checks jq/bash/rsync independently (F15)
 echo "Test 2: pre-install.sh finds opkg in ENTWARE_BIN_DIRS and installs only missing tools..."

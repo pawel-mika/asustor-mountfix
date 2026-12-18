@@ -8,6 +8,7 @@ CONFIG_FILE="${CONFIG_FILE:-$MF_ROOT/etc/mountfix.conf}"
 MOUNTS_LIST_FILE="${MOUNTS_LIST_FILE:-$(dirname "$CONFIG_FILE")/mounts.list}"
 PROC_ROOT="${PROC_ROOT:-/proc}"
 PROC_MOUNTS="${PROC_MOUNTS:-/proc/mounts}"
+CPU_SYS_DIR="${CPU_SYS_DIR:-/sys/devices/system/cpu}"
 
 get_app_plugin_path() {
     printf '%s/%s/%s/%s\n' "$DIR_VOL1" "$DIR_PLUGINS" "$DIR_APP_CENTRAL" "$1"
@@ -298,4 +299,53 @@ is_sysctl_tuning_enabled() {
     local cfg="${1:-$CONFIG_FILE}"
     [ -f "$cfg" ] || return 1
     grep -qE '"enableSysctlTuning"[[:space:]]*:[[:space:]]*true' "$cfg" 2>/dev/null
+}
+
+# Whitelist NAS-appropriate CPU frequency governors (excludes powersave/userspace/ondemand)
+validate_cpu_governor() {
+    case "${1:-}" in
+        performance|schedutil|conservative) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Read configured CPU governor from mountfix.conf without jq (defaults to performance)
+get_configured_cpu_governor() {
+    local cfg="${1:-$CONFIG_FILE}"
+    local raw=""
+    if [ -f "$cfg" ]; then
+        raw=$(grep -oE '"cpuGovernor"[[:space:]]*:[[:space:]]*"[^"]*"' "$cfg" 2>/dev/null | head -n 1 | sed 's/.*"cpuGovernor"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/')
+    fi
+    if validate_cpu_governor "$raw"; then
+        printf '%s\n' "$raw"
+    else
+        printf 'performance\n'
+    fi
+}
+
+# Check whether a governor is supported by the host kernel cpufreq driver
+is_cpu_governor_available() {
+    local gov="${1:-}"
+    local avail_file="${CPU_SYS_DIR}/cpu0/cpufreq/scaling_available_governors"
+    validate_cpu_governor "$gov" || return 1
+    [ -r "$avail_file" ] || return 1
+    awk -v g="$gov" '{
+        for (i = 1; i <= NF; i++) {
+            if ($i == g) { found = 1; exit 0 }
+        }
+    } END { exit(found ? 0 : 1) }' "$avail_file" 2>/dev/null
+}
+
+# Apply a validated, available CPU frequency governor to all cpufreq policies
+apply_cpu_governor_value() {
+    local gov="${1:-}"
+    local gov_file applied=0
+    validate_cpu_governor "$gov" || return 1
+    is_cpu_governor_available "$gov" || return 1
+    for gov_file in "${CPU_SYS_DIR}"/cpu[0-9]*/cpufreq/scaling_governor; do
+        [ -f "$gov_file" ] || continue
+        printf '%s\n' "$gov" > "$gov_file" 2>/dev/null || return 1
+        applied=$((applied + 1))
+    done
+    [ "$applied" -gt 0 ]
 }
