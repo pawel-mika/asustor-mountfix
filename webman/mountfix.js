@@ -337,10 +337,6 @@ Ext.define('AS.ARC.apps.MountFix.Actions', {
                 verField.update('v' + Ext.String.htmlEncode(newConfig.version));
             }
         }
-        var sysctlChk = page.win.down('#chkSysctlTuning');
-        if (sysctlChk && sysctlChk.setValue) {
-            sysctlChk.setValue(!!(newConfig.config && newConfig.config.enableSysctlTuning));
-        }
     },
 
     getMfConfig: function () {
@@ -348,8 +344,6 @@ Ext.define('AS.ARC.apps.MountFix.Actions', {
         var panel = page.win.down('#mainPanel');
         // Retrieving data from the form
         var values = panel.getValues();
-        var sysctlChk = page.win.down('#chkSysctlTuning');
-        values.enableSysctlTuning = !!(sysctlChk && sysctlChk.getValue && sysctlChk.getValue());
         // 2. Grid (applications)
         var grid = page.win.down('#appGrid');
         values.selectedApps = grid
@@ -1179,20 +1173,28 @@ Ext.define('AS.ARC.apps.MountFix.Actions', {
     showHelpDialog: function () {
         var page = this;
         var docUrl = page.helpDocUrl || 'https://github.com/pawel-mika/asustor-mountfix#readme';
+        var b = function (t) {
+            return '<span style="font-weight:700;">' + t + '</span>';
+        };
         var bodyHtml =
-            '<div style="font-size: 12px; line-height: 18px;">' +
-            '<b>Relocate an app (HDD &rarr; SSD):</b><br>' +
-            '1. Stop the app in AppCentral &rarr; 2. <b>Copy to target</b> &rarr; 3. <b>Mount</b> &rarr; 4. Start the app.<br><br>' +
-            '<b>Move back to HDD (SSD &rarr; HDD):</b><br>' +
-            '1. Stop the app in AppCentral &rarr; 2. <b>Unmount &amp; Sync-back</b> &rarr; 3. Start the app &rarr; 4. (Optional) once verified, stop the app and click <b>Delete target</b> to reclaim SSD space.<br><br>' +
-            '<b>HDD Monitor (also useful on HDD-only NAS):</b><br>' +
-            'Even without an SSD volume, you can use the <b>HDD Monitor</b> tab (read-only, all state in RAM <code>/tmp</code>) to see which processes, AppCentral packages, or network clients wake your mechanical drives from standby. Double-click any <b>Timeline</b> row for full event details, or use <b>Export</b> (JSON/CSV).<br><br>' +
-            '<b>Important safety rules:</b><br>' +
-            '&bull; Always stop an application before copying, mounting, unmounting, syncing back, or deleting target data.<br>' +
-            '&bull; <b>Sync back</b> and overwriting an existing target use mirror mode (<code>--delete</code>).<br>' +
-            '&bull; <b>Delete target</b> previews SSD vs. HDD differences first and requires explicit confirmation.<br>' +
-            '&bull; Unmount all apps before uninstalling MountFix (uninstall is blocked while mounts are active).<br>' +
+            '<div style="font-size: 12px; line-height: 18px; padding-bottom: 8px;">' +
+            b('Relocate an app (HDD &rarr; SSD):') + '<br>' +
+            '1. Stop the app in AppCentral &rarr; 2. ' + b('Copy to target') + ' &rarr; 3. ' + b('Mount') + ' &rarr; 4. Start the app.<br><br>' +
+            b('Move back to HDD (SSD &rarr; HDD):') + '<br>' +
+            '1. Stop the app in AppCentral &rarr; 2. ' + b('Unmount &amp; Sync-back') + ' &rarr; 3. Start the app &rarr; 4. (Optional) once verified, stop the app and click ' + b('Delete target') + ' to reclaim SSD space.<br><br>' +
+            b('Tweaks (CPU Frequency Governor &amp; Kernel Sysctl):') + '<br>' +
+            'Use the ' + b('Tweaks') + ' tab to tune CPU scaling and optional boot-time <code>sysctl</code> settings (changes take effect only when you click ' + b('Apply') + '):<br>' +
+            '&bull; ' + b('performance (ADM Default):') + ' Keeps CPU cores near maximum clock speed at all times for lowest latency, with higher idle power/thermals.<br>' +
+            '&bull; ' + b('schedutil (Recommended):') + ' Scheduler-driven scaling — lowers idle clocks and ramps to full turbo in sub-milliseconds under load.<br>' +
+            '&bull; ' + b('conservative:') + ' Gradually steps clocks up and down for lowest dynamic power/heat, with slightly slower burst ramp-up.<br>' +
             '&bull; Kernel <code>sysctl</code> tuning is optional (off by default) and applies on boot only.<br><br>' +
+            b('HDD Monitor (also useful on HDD-only NAS):') + '<br>' +
+            'Even without an SSD volume, you can use the ' + b('HDD Monitor') + ' tab (read-only, all state in RAM <code>/tmp</code>) to see which processes, AppCentral packages, or network clients wake your mechanical drives from standby. Double-click any ' + b('Timeline') + ' row for full event details, or use ' + b('Export') + ' (JSON/CSV).<br><br>' +
+            b('Important safety rules:') + '<br>' +
+            '&bull; Always stop an application before copying, mounting, unmounting, syncing back, or deleting target data.<br>' +
+            '&bull; ' + b('Sync back') + ' and overwriting an existing target use mirror mode (<code>--delete</code>).<br>' +
+            '&bull; ' + b('Delete target') + ' previews SSD vs. HDD differences first and requires explicit confirmation.<br>' +
+            '&bull; Unmount all apps before uninstalling MountFix (uninstall is blocked while mounts are active).<br><br>' +
             '<a href="' + docUrl + '" target="_blank" rel="noopener noreferrer" style="color: #007dff; text-decoration: underline;">' +
             'Open full documentation on GitHub &rarr;</a>' +
             '</div>';
@@ -1202,7 +1204,7 @@ Ext.define('AS.ARC.apps.MountFix.Actions', {
                 parentWin: page.win,
                 title: 'MountFix Quick Guide',
                 width: 660,
-                height: 500,
+                height: 540,
                 minWidth: 520,
                 minHeight: 320,
                 modal: true,
@@ -2398,11 +2400,375 @@ Ext.define('AS.ARC.apps.MountFix.Diskwatch', {
 
 
 /**
+ * MountFix Tweaks Tab (ExtJS 4 Mixin)
+ */
+Ext.define('AS.ARC.apps.MountFix.Tweaks', {
+    tweaksApiUrl: AS.ARC.util.getUserAppsPath() + 'MountFix/' + 'tweaks.cgi',
+
+    getCpuGovernorHintHtml: function (gov) {
+        var descMap = {
+            performance:
+                '<b>performance (ADM Default):</b> Keeps CPU cores near maximum clock speed at all times for maximum responsiveness, at the cost of higher idle temperatures and power draw.',
+            schedutil:
+                '<b>schedutil (Recommended):</b> Modern kernel scheduler-driven scaling: lowers clocks when idle and ramps to full turbo in sub-milliseconds under load.',
+            conservative:
+                '<b>conservative:</b> Gradually steps clock speeds up and down rather than jumping straight to maximum. Lowest power/thermal profile among dynamic modes, with slightly slower burst ramp-up.',
+        };
+        var text = descMap[gov] || descMap.performance;
+        return (
+            text +
+            ' <a href="#" class="mf-tweaks-help-link" style="color:#007dff; text-decoration:underline;">See Quick Guide (?)</a>'
+        );
+    },
+
+    updateCpuGovernorHint: function (gov) {
+        var hintCmp = this.win && this.win.down('#tweaksCpuHint');
+        if (hintCmp && hintCmp.update) {
+            hintCmp.update(this.getCpuGovernorHintHtml(gov));
+        }
+    },
+
+    updateTweaksStatus: function (message, isError) {
+        if (!this.win || this.win.isDestroyed) return;
+        var statusCont = this.win.down('#tweaksStatusInfo');
+        if (!statusCont) return;
+
+        if (!message) {
+            statusCont.update('');
+            return;
+        }
+
+        var color = isError ? '#cc0000' : '#007dff';
+        var icon = isError ? 'alert.png' : 'common-icon_16X16_status_tip_ok.png';
+        statusCont.update(
+            '<span style="display:inline-flex; align-items:center; gap:5px; vertical-align:top;">' +
+                '<img src="resources/images/icons/common_16x16/' +
+                icon +
+                '" style="width:16px; height:16px; flex-shrink:0;">' +
+                '<span>' +
+                Ext.String.htmlEncode(message) +
+                '</span>' +
+            '</span>',
+        );
+        if (statusCont.el) {
+            statusCont.el.setStyle('color', color);
+            statusCont.el.setOpacity(1);
+        }
+    },
+
+    formatSwapMb: function (kb) {
+        var n = parseInt(kb, 10) || 0;
+        return (n / 1024).toFixed(1) + ' MB';
+    },
+
+    applyTweaksDataToUI: function (data) {
+        if (!data || !this.win || this.win.isDestroyed) return;
+        var cfg = data.config || {};
+        var rt = data.runtime || {};
+        var cfgGov = cfg.cpuGovernor || 'performance';
+        var cpuSupported = !!rt.cpuFreqSupported;
+        var avail = Ext.isArray(rt.availableGovernors) ? rt.availableGovernors : [];
+
+        var cpuStatus = this.win.down('#tweaksCpuStatus');
+        if (cpuStatus && cpuStatus.update) {
+            if (!cpuSupported) {
+                cpuStatus.update(
+                    '<span style="color:#b45309;">CPU frequency scaling is unavailable on this NAS kernel (<code>cpufreq</code> sysfs not present).</span>',
+                );
+            } else {
+                var freqs = Ext.isArray(rt.coreFreqsMhz) && rt.coreFreqsMhz.length ? rt.coreFreqsMhz.join(' / ') + ' MHz' : '—';
+                cpuStatus.update(
+                    'Active governor: <b>' +
+                        Ext.String.htmlEncode(rt.activeGovernor || 'unknown') +
+                        '</b> &nbsp;|&nbsp; Cores: <b>' +
+                        Ext.String.htmlEncode(freqs) +
+                        '</b>',
+                );
+            }
+        }
+
+        var radioIds = {
+            performance: '#rbGovPerformance',
+            schedutil: '#rbGovSchedutil',
+            conservative: '#rbGovConservative',
+        };
+        ['performance', 'schedutil', 'conservative'].forEach(function (gov) {
+            var rb = this.win.down(radioIds[gov]);
+            if (rb && rb.setDisabled) {
+                rb.setDisabled(!cpuSupported || avail.indexOf(gov) === -1);
+            }
+        }, this);
+
+        var rg = this.win.down('#rgCpuGovernor');
+        if (rg) {
+            if (rg.suspendEvents) rg.suspendEvents();
+            if (rg.setValue) rg.setValue({ cpuGovernor: cfgGov });
+            if (rg.resumeEvents) rg.resumeEvents();
+        }
+        this.updateCpuGovernorHint(cfgGov);
+
+        var vmStatus = this.win.down('#tweaksVmStatus');
+        if (vmStatus && vmStatus.update) {
+            var swapText =
+                rt.swapTotalKB > 0
+                    ? this.formatSwapMb(rt.swapUsedKB) + ' / ' + this.formatSwapMb(rt.swapTotalKB) + ' used'
+                    : 'none active';
+            vmStatus.update(
+                'Live: <b>vm.swappiness=' +
+                    Ext.String.htmlEncode(rt.swappiness !== undefined ? String(rt.swappiness) : 'unknown') +
+                    '</b> &nbsp;|&nbsp; Swap: <b>' +
+                    Ext.String.htmlEncode(swapText) +
+                    '</b>',
+            );
+        }
+
+        var sysctlChk = this.win.down('#chkSysctlTuning');
+        if (sysctlChk && sysctlChk.setValue) {
+            sysctlChk.setValue(!!cfg.enableSysctlTuning);
+        }
+    },
+
+    loadTweaksStatus: function (silent) {
+        var page = this;
+        if (!silent) {
+            page.updateTweaksStatus('Refreshing live status...', false);
+        }
+
+        AS.ARC.ajax({
+            url: AS.ARC.util.getApiUrlWithSid(page.tweaksApiUrl, { act: 'get' }),
+            method: 'GET',
+            enableFailureReturn: true,
+            success: function (json) {
+                var btnApply = page.win && !page.win.isDestroyed && page.win.down('#btnTweaksApply');
+                if (btnApply && btnApply.setDisabled) {
+                    btnApply.setDisabled(false);
+                }
+                page.applyTweaksDataToUI(json);
+                if (!silent) {
+                    page.updateTweaksStatus('', false);
+                }
+            },
+            failure: function (json) {
+                var btnApply = page.win && !page.win.isDestroyed && page.win.down('#btnTweaksApply');
+                if (btnApply && btnApply.setDisabled) {
+                    btnApply.setDisabled(true);
+                }
+                var err = (json && json.result && json.result.error) || (json && json.error) || 'Failed to load tweaks status';
+                page.updateTweaksStatus('Error: ' + err, true);
+            },
+        });
+    },
+
+    applyTweaks: function () {
+        var page = this;
+        var rg = page.win && page.win.down('#rgCpuGovernor');
+        var sysctlChk = page.win && page.win.down('#chkSysctlTuning');
+        var rgVal = rg && rg.getValue ? rg.getValue() : null;
+        var selectedGov = (rgVal && rgVal.cpuGovernor) || 'performance';
+        var enableSysctl = !!(sysctlChk && sysctlChk.getValue && sysctlChk.getValue());
+
+        var actionMsg = 'Applying tweaks...';
+        page.maskWindow(actionMsg);
+
+        AS.ARC.ajax({
+            url: AS.ARC.util.getApiUrlWithSid(page.tweaksApiUrl, { act: 'apply' }),
+            method: 'POST',
+            enableFailureReturn: true,
+            params: Ext.encode({
+                cpuGovernor: selectedGov,
+                enableSysctlTuning: enableSysctl,
+            }),
+            success: function (json) {
+                page.applyTweaksDataToUI(json);
+                page.updateTweaksStatus((json && json.msg) || 'Tweaks applied successfully', false);
+                page.unmaskWindow(actionMsg);
+            },
+            failure: function (json) {
+                var err = (json && json.result && json.result.error) || (json && json.error) || 'Failed to apply tweaks';
+                page.updateTweaksStatus('Error: ' + err, true);
+                page.unmaskWindow(actionMsg);
+            },
+        });
+    },
+
+    createTweaksPanel: function () {
+        var fn = this;
+
+        return Ext.create('AS.ARC.formBase', {
+            itemId: 'tweaksPanel',
+            title: 'Tweaks',
+            cls: 'as-page-panel',
+            border: false,
+            layout: 'anchor',
+            autoScroll: true,
+            bodyPadding: '8 16',
+            items: [
+                {
+                    xtype: 'fieldset',
+                    title: 'CPU Frequency Governor',
+                    collapsible: false,
+                    anchor: '100%',
+                    layout: 'anchor',
+                    margin: '0 0 10 0',
+                    items: [
+                        {
+                            xtype: 'component',
+                            itemId: 'tweaksCpuStatus',
+                            anchor: '100%',
+                            margin: '0 0 8 0',
+                            style: 'font-size: 12px; color: #374151; line-height: 18px;',
+                            html: 'Loading CPU governor status...',
+                        },
+                        {
+                            xtype: 'radiogroup',
+                            itemId: 'rgCpuGovernor',
+                            anchor: '100%',
+                            columns: 1,
+                            vertical: true,
+                            items: [
+                                {
+                                    boxLabel: 'performance (ADM Default)',
+                                    name: 'cpuGovernor',
+                                    inputValue: 'performance',
+                                    itemId: 'rbGovPerformance',
+                                    checked: true,
+                                },
+                                {
+                                    boxLabel: 'schedutil (Recommended)',
+                                    name: 'cpuGovernor',
+                                    inputValue: 'schedutil',
+                                    itemId: 'rbGovSchedutil',
+                                },
+                                {
+                                    boxLabel: 'conservative',
+                                    name: 'cpuGovernor',
+                                    inputValue: 'conservative',
+                                    itemId: 'rbGovConservative',
+                                },
+                            ],
+                            listeners: {
+                                change: function (group, newVal) {
+                                    if (newVal && newVal.cpuGovernor) {
+                                        fn.updateCpuGovernorHint(newVal.cpuGovernor);
+                                    }
+                                },
+                            },
+                        },
+                        {
+                            xtype: 'component',
+                            itemId: 'tweaksCpuHint',
+                            anchor: '100%',
+                            margin: '6 0 4 0',
+                            style: 'font-size: 11px; color: #4b5563; line-height: 16px;',
+                            html: fn.getCpuGovernorHintHtml('performance'),
+                            listeners: {
+                                afterrender: function (cmp) {
+                                    if (cmp.el && cmp.el.on) {
+                                        cmp.el.on('click', function (e, target) {
+                                            if (target && target.className && target.className.indexOf('mf-tweaks-help-link') !== -1) {
+                                                e.preventDefault();
+                                                fn.showHelpDialog();
+                                            }
+                                        });
+                                    }
+                                },
+                            },
+                        },
+                    ],
+                },
+                {
+                    xtype: 'fieldset',
+                    title: 'Memory & Writeback (Sysctl)',
+                    collapsible: false,
+                    anchor: '100%',
+                    layout: 'anchor',
+                    items: [
+                        {
+                            xtype: 'component',
+                            itemId: 'tweaksVmStatus',
+                            anchor: '100%',
+                            margin: '0 0 8 0',
+                            style: 'font-size: 12px; color: #374151; line-height: 18px;',
+                            html: 'Loading memory status...',
+                        },
+                        {
+                            xtype: 'checkbox',
+                            name: 'enableSysctlTuning',
+                            itemId: 'chkSysctlTuning',
+                            boxLabel: 'Apply kernel VM/writeback sysctl tuning on boot (swappiness=1, vfs_cache_pressure=10, dirty_writeback=60s)',
+                            margin: '0 0 4 0',
+                        },
+                        {
+                            xtype: 'component',
+                            itemId: 'tweaksVmHint',
+                            anchor: '100%',
+                            margin: '2 0 4 0',
+                            style: 'font-size: 11px; color: #4b5563; line-height: 16px;',
+                            html: 'Applied on NAS boot only (<code>S02MountFix</code>). Extending dirty writeback to 60s reduces HDD wakeups; recommended only with a UPS.',
+                        },
+                    ],
+                },
+            ],
+            dockedItems: [
+                {
+                    xtype: 'toolbar',
+                    dock: 'bottom',
+                    ui: 'footer',
+                    padding: '8 16',
+                    layout: {
+                        type: 'hbox',
+                        align: 'middle',
+                    },
+                    items: [
+                        {
+                            xtype: 'component',
+                            itemId: 'tweaksStatusInfo',
+                            flex: 1,
+                            height: 28,
+                            html: '',
+                            style: 'color: #333; font-size: 12px; line-height: 28px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;',
+                            margin: '0 12 0 0',
+                        },
+                        {
+                            xtype: 'button',
+                            text: 'Refresh',
+                            itemId: 'btnTweaksRefresh',
+                            width: 85,
+                            handler: function () {
+                                fn.loadTweaksStatus(false);
+                            },
+                        },
+                        {
+                            xtype: 'button',
+                            text: 'Apply',
+                            itemId: 'btnTweaksApply',
+                            width: 85,
+                            handler: function () {
+                                fn.applyTweaks();
+                            },
+                        },
+                        {
+                            xtype: 'button',
+                            text: 'Cancel',
+                            width: 85,
+                            handler: function () {
+                                fn.win.close();
+                            },
+                        },
+                    ],
+                },
+            ],
+        });
+    },
+});
+
+
+/**
  * MountFix Core
  */
 Ext.define('AS.ARC.apps.MountFix.core', {
     extend: 'Ext.util.Observable',
-    mixins: ['AS.ARC.apps.MountFix.Actions', 'AS.ARC.apps.MountFix.Diskwatch'],
+    mixins: ['AS.ARC.apps.MountFix.Actions', 'AS.ARC.apps.MountFix.Diskwatch', 'AS.ARC.apps.MountFix.Tweaks'],
 
     constructor: function (config) {
         Ext.apply(this, config);
@@ -2691,13 +3057,6 @@ Ext.define('AS.ARC.apps.MountFix.core', {
                             style: 'color: #b45309; font-size: 11px; line-height: 18px;',
                             html: '&nbsp;',
                         },
-                        {
-                            xtype: 'checkbox',
-                            name: 'enableSysctlTuning',
-                            itemId: 'chkSysctlTuning',
-                            boxLabel: 'Apply kernel VM/writeback sysctl tuning on boot (swappiness=1, dirty_writeback=60s)',
-                            margin: '4 0 0 0',
-                        },
                     ],
                 },
             ],
@@ -2758,16 +3117,19 @@ Ext.define('AS.ARC.apps.MountFix.core', {
         var winHeight = Math.max(540, Math.min(Math.floor(vh * 0.8), vh - 90));
         var winWidth = Math.max(760, Math.min(Math.floor(vw * 0.8), vw - 40));
 
-        // Top-level tabs: App Relocation + HDD Monitor
+        // Top-level tabs: App Relocation + Tweaks + HDD Monitor
+        var tweaksPanel = fn.createTweaksPanel();
         var diskwatchPanel = fn.createDiskwatchPanel();
         var mainTabPanel = Ext.create('Ext.tab.Panel', {
             itemId: 'mfTabPanel',
             border: false,
             activeTab: 0,
-            items: [mainPanel, diskwatchPanel],
+            items: [mainPanel, tweaksPanel, diskwatchPanel],
             listeners: {
                 tabchange: function (tp, newCard) {
-                    if (newCard && newCard.itemId === 'diskwatchPanel') {
+                    if (newCard && newCard.itemId === 'tweaksPanel') {
+                        fn.loadTweaksStatus(false);
+                    } else if (newCard && newCard.itemId === 'diskwatchPanel') {
                         fn.refreshDiskwatchStatus(false);
                     }
                 },

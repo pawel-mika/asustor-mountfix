@@ -65,6 +65,10 @@ echo "Temp folder created: $TEMP_FOLDER"
 # 2. Copy required files
 cp -r CONTROL "$TEMP_FOLDER/"
 rm -f "$TEMP_FOLDER"/CONTROL/*.old
+if [ -n "${DEV_VERSION:-}" ]; then
+    jq --arg v "$DEV_VERSION" '.general.version = $v' "$TEMP_FOLDER/CONTROL/config.json" > "$TEMP_FOLDER/CONTROL/config.json.tmp" \
+        && mv "$TEMP_FOLDER/CONTROL/config.json.tmp" "$TEMP_FOLDER/CONTROL/config.json"
+fi
 cp -r webman "$TEMP_FOLDER/"
 cp -r etc "$TEMP_FOLDER/"
 if [ -d bin ]; then

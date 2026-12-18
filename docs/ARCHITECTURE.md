@@ -188,16 +188,16 @@ ADM enforces a 60-second per-script shutdown timeout (`/etc/script/script_trap.s
 
 ### 4.4 Shared Library (`CONTROL/lib.sh`)
 
-`CONTROL/lib.sh` is the single POSIX/BusyBox `ash` library sourced by `CONTROL/start-stop.sh`, `CONTROL/post-install.sh`, `CONTROL/pre-uninstall.sh`, and `webman/scripts/common.sh`. It holds path builders, validators (`validate_app_name`, `validate_target_volume`, `validate_mount_pair`, `is_protected_app` — `MountFix` can never be relocated), `is_mounted`, `is_app_bind_mounted`, `pids_using_paths`, `json_escape`, `is_sysctl_tuning_enabled`, and the `mounts.list` helpers. Paths are overridable by environment variables (`MF_ROOT`, `CONFIG_FILE`, `PROC_ROOT`, `DIR_VOL1`, …) so tests run against temp dirs.
+`CONTROL/lib.sh` is the single POSIX/BusyBox `ash` library sourced by `CONTROL/start-stop.sh`, `CONTROL/post-install.sh`, `CONTROL/pre-uninstall.sh`, and `webman/scripts/common.sh`. It holds path builders, validators (`validate_app_name`, `validate_target_volume`, `validate_mount_pair`, `is_protected_app` — `MountFix` can never be relocated, `validate_cpu_governor`), `is_mounted`, `is_app_bind_mounted`, `pids_using_paths`, `json_escape`, `is_sysctl_tuning_enabled`, CPU governor helpers (`get_configured_cpu_governor`, `is_cpu_governor_available`, `apply_cpu_governor_value`), and the `mounts.list` helpers. Paths are overridable by environment variables (`MF_ROOT`, `CONFIG_FILE`, `PROC_ROOT`, `DIR_VOL1`, `CPU_SYS_DIR`, …) so tests run against temp dirs.
 
 ### 4.5 CGI Security & Response Contract
 
 - ADM's `lighttpd` does **not** authenticate `apps/MountFix/*.cgi`, so every CGI calls `require_adm_session()` first. It runs ADM's own `/usr/webman/portal/apis/admin.cgi` locally with `act=get-nonstop&sid=<sid>` and fails closed unless ADM answers `"success": true` (valid administrator session).
-- Mutating actions (`config.cgi?act=set`, `mount.cgi?act=mount|unmount`, `migrate.cgi?act=migrate|sync_back|delete_target`) enforce `REQUEST_METHOD=POST` via `require_post_method()`; read-only actions (`act=get`, `act=status`, `act=delete_preview`) accept `GET`.
+- Mutating actions (`config.cgi?act=set`, `tweaks.cgi?act=apply`, `mount.cgi?act=mount|unmount`, `migrate.cgi?act=migrate|sync_back|delete_target`, `diskwatch.cgi?act=start|stop`) enforce `REQUEST_METHOD=POST` via `require_post_method()`; read-only actions (`act=get`, `act=status`, `act=delete_preview`) accept `GET`.
 - `mount_app` and `unmount_app` atomically sync `etc/mountfix.conf` and `etc/mounts.list` (`update_mountfix_app_config`), and `validate.cgi` supports two-tier loading (`mode=fast` for instant `< 50 ms` mount/config state with zero `du`, and `mode=sizes` for cached/batched `du -sk` sizes via `/tmp/mountfix_sizes.cache` with 10-minute TTL and `refresh=1` bypass, while defaulting to backward-compatible `mode=full`).
 - **Two-Tier Validation & Optimistic UI (`IDEAS.md` §1 C / D.2):** On full sweeps, `mf_actions.js` issues `mode=fast` first (unlocking action buttons as soon as mount/config state arrives) and immediately follows with a non-blocking `mode=sizes` request guarded by a monotonic `_validateSeq` counter. A **Refresh** button (`#btnRefresh`) next to the volume selector forces `refresh=1`. Successful `mount`, `unmount`, and `delete_target` responses update the ExtJS grid record optimistically before running silent background reconciliation.
 - All responses go through `send_json` / `send_json_error` (`Content-Type: application/json`, escaped strings). Unknown `act` returns `{"success": false, "error": "Invalid action"}`.
-- `save_mountfix_config` accepts only `{targetVolume, selectedApps:[{name}], enableSysctlTuning}` with a valid volume, existing non-protected packages, and optional boolean `enableSysctlTuning` (default `false`), and normalizes what it stores.
+- `save_mountfix_config` accepts `{targetVolume, selectedApps:[{name}], enableSysctlTuning, cpuGovernor}` with a valid volume, existing non-protected packages, optional boolean `enableSysctlTuning`, and optional `cpuGovernor` (`performance|schedutil|conservative`). When `enableSysctlTuning` or `cpuGovernor` is omitted by the **App Relocation** tab, existing values in `mountfix.conf` are preserved (defaulting to `false` / `"performance"`). Conversely, `save_mountfix_tweaks` preserves `targetVolume` and `selectedApps`.
 - ADM's `AS.ARC.ajax` calls `failure(json)` whenever the top-level `success` is `false`; the UI reads `json.result.target_exists` / `json.result.error` there.
 - Volume detection (`get_volume_rotational`) resolves SATA (`sdd4` → `sdd`) and NVMe/MMC (`nvme0n1p1` → `nvme0n1`) partitions, and `get_volumes_json` uses `df -Ph`.
 
@@ -223,7 +223,46 @@ MountFix includes a read-only background observer (`webman/scripts/diskwatch.sh`
 
 ---
 
-## 6. Additional Architecture Topics
+## 6. Tweaks & CPU Frequency Governor Flow (`tweaks.cgi` / `mf_tweaks.js`)
+
+MountFix isolates system-level tuning in a dedicated **Tweaks** tab (`webman/mf_tweaks.js`, backed by `webman/tweaks.cgi`, `webman/scripts/common.sh`, and `CONTROL/lib.sh`):
+
+- **Dynamic capability detection:** `get_tweaks_status_json()` reads `/sys/devices/system/cpu/cpu0/cpufreq/{scaling_governor,scaling_available_governors}`, per-core `scaling_cur_freq` (converted from kHz to MHz), `/proc/sys/vm/swappiness`, and `/proc/swaps`. Only the 3 NAS-safe governors (`performance`, `schedutil`, `conservative`) are exposed; unsupported options are disabled automatically in the UI and rejected server-side before modifying `mountfix.conf`.
+- **Apply-only & `jq`-free boot persistence:** UI selections only update inline hints until the user clicks **Apply**, which persists `{cpuGovernor, enableSysctlTuning}` (preserving `targetVolume`/`selectedApps`) and immediately writes `scaling_governor` across all CPU policies. On NAS boot, `CONTROL/start-stop.sh start` reads `cpuGovernor` without `jq` via `get_configured_cpu_governor()` and reapplies it (never touching governors on `stop`/shutdown).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor User
+    participant FE as Frontend (mf_tweaks.js)
+    participant CGI as tweaks.cgi
+    participant Script as common.sh / lib.sh
+    participant Conf as etc/mountfix.conf
+    participant Sysfs as /sys/.../cpufreq
+
+    User->>FE: Open Tweaks tab (or click Refresh)
+    FE->>CGI: GET tweaks.cgi?act=get&sid=...
+    CGI->>Script: get_tweaks_status_json()
+    Script->>Conf: Read cpuGovernor & enableSysctlTuning
+    Script->>Sysfs: Read scaling_governor, available_governors, cur_freq
+    Script-->>CGI: config + runtime JSON
+    CGI-->>FE: HTTP 200 JSON
+    FE->>FE: Render live MHz/swappiness & disable unsupported radios
+
+    User->>FE: Select governor / sysctl, click Apply
+    FE->>CGI: POST tweaks.cgi?act=apply&sid=...
+    CGI->>Script: save_mountfix_tweaks(body)
+    Script->>Script: validate_cpu_governor() + is_cpu_governor_available()
+    Script->>Conf: Merge tweak keys (preserving targetVolume & selectedApps)
+    Script->>Sysfs: apply_cpu_governor_value() -> cpu[0-9]*/cpufreq/scaling_governor
+    Script->>Script: get_tweaks_status_json()
+    CGI-->>FE: HTTP 200 JSON (updated config + runtime)
+    FE->>User: Refresh live status & show confirmation
+```
+
+---
+
+## 7. Additional Architecture Topics
 
 For full audit history, field findings, ADM 5.1.5 UI rules, and engineering proposals, see [docs/TECHNICAL-REVIEW.md](TECHNICAL-REVIEW.md), [docs/ADM-UI-GUIDELINES.md](ADM-UI-GUIDELINES.md), and [IDEAS.md](../IDEAS.md).
 

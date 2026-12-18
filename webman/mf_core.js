@@ -3,7 +3,7 @@
  */
 Ext.define('AS.ARC.apps.MountFix.core', {
     extend: 'Ext.util.Observable',
-    mixins: ['AS.ARC.apps.MountFix.Actions', 'AS.ARC.apps.MountFix.Diskwatch'],
+    mixins: ['AS.ARC.apps.MountFix.Actions', 'AS.ARC.apps.MountFix.Diskwatch', 'AS.ARC.apps.MountFix.Tweaks'],
 
     constructor: function (config) {
         Ext.apply(this, config);
@@ -292,13 +292,6 @@ Ext.define('AS.ARC.apps.MountFix.core', {
                             style: 'color: #b45309; font-size: 11px; line-height: 18px;',
                             html: '&nbsp;',
                         },
-                        {
-                            xtype: 'checkbox',
-                            name: 'enableSysctlTuning',
-                            itemId: 'chkSysctlTuning',
-                            boxLabel: 'Apply kernel VM/writeback sysctl tuning on boot (swappiness=1, dirty_writeback=60s)',
-                            margin: '4 0 0 0',
-                        },
                     ],
                 },
             ],
@@ -359,16 +352,19 @@ Ext.define('AS.ARC.apps.MountFix.core', {
         var winHeight = Math.max(540, Math.min(Math.floor(vh * 0.8), vh - 90));
         var winWidth = Math.max(760, Math.min(Math.floor(vw * 0.8), vw - 40));
 
-        // Top-level tabs: App Relocation + HDD Monitor
+        // Top-level tabs: App Relocation + Tweaks + HDD Monitor
+        var tweaksPanel = fn.createTweaksPanel();
         var diskwatchPanel = fn.createDiskwatchPanel();
         var mainTabPanel = Ext.create('Ext.tab.Panel', {
             itemId: 'mfTabPanel',
             border: false,
             activeTab: 0,
-            items: [mainPanel, diskwatchPanel],
+            items: [mainPanel, tweaksPanel, diskwatchPanel],
             listeners: {
                 tabchange: function (tp, newCard) {
-                    if (newCard && newCard.itemId === 'diskwatchPanel') {
+                    if (newCard && newCard.itemId === 'tweaksPanel') {
+                        fn.loadTweaksStatus(false);
+                    } else if (newCard && newCard.itemId === 'diskwatchPanel') {
                         fn.refreshDiskwatchStatus(false);
                     }
                 },

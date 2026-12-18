@@ -149,7 +149,7 @@ load_mountfix_config() {
     if [ -f "$config_file" ]; then
         cat "$config_file"
     else
-        echo '{"targetVolume": "", "selectedApps": [], "enableSysctlTuning": false}'
+        echo '{"targetVolume": "", "selectedApps": [], "enableSysctlTuning": false, "cpuGovernor": "performance"}'
     fi
 }
 
@@ -163,7 +163,7 @@ save_mountfix_config() {
     local config_file="$config_dir/$config_filename"
     local max_backups=5
     local post_data="${1:-}"
-    local jq_bin target_vol_sentinel target_vol normalized_apps enable_sysctl tmp_file
+    local jq_bin target_vol_sentinel target_vol normalized_apps enable_sysctl cpu_gov tmp_file
 
     jq_bin=$(find_jq) || {
         echo "Error: jq not found; cannot validate or save configuration" >&2
@@ -174,6 +174,7 @@ save_mountfix_config() {
         (type == "object") and
         ((.targetVolume | type) == "string") and
         ((.enableSysctlTuning == null) or ((.enableSysctlTuning | type) == "boolean")) and
+        ((.cpuGovernor == null) or ((.cpuGovernor | type) == "string")) and
         (
             (.selectedApps == null) or
             (
@@ -217,15 +218,40 @@ save_mountfix_config() {
     normalized_apps=$(printf '%s' "$post_data" | "$jq_bin" -c '
         [(.selectedApps // [])[] | if .enabled == false then {name: .name, enabled: false} else {name: .name} end]
     ') || return 1
+
+    # Preserve existing tweak fields when omitted (e.g., saving from App Relocation tab)
     enable_sysctl=$(printf '%s' "$post_data" | "$jq_bin" -r '
-        if .enableSysctlTuning == true then "true" else "false" end
+        if .enableSysctlTuning == null then "__OMITTED__"
+        elif .enableSysctlTuning == true then "true"
+        else "false" end
     ') || return 1
+    if [ "$enable_sysctl" = "__OMITTED__" ]; then
+        if [ -f "$config_file" ] && is_sysctl_tuning_enabled "$config_file"; then
+            enable_sysctl="true"
+        else
+            enable_sysctl="false"
+        fi
+    fi
+
+    cpu_gov=$(printf '%s' "$post_data" | "$jq_bin" -r '
+        if .cpuGovernor == null then "__OMITTED__" else .cpuGovernor end
+    ') || return 1
+    if [ "$cpu_gov" = "__OMITTED__" ]; then
+        cpu_gov=$(get_configured_cpu_governor "$config_file")
+    elif ! validate_cpu_governor "$cpu_gov"; then
+        echo "Error: invalid cpuGovernor '$cpu_gov'" >&2
+        return 1
+    fi
 
     [ -d "$config_dir" ] || mkdir -p "$config_dir"
 
     tmp_file="${config_file}.tmp.$$"
-    if ! "$jq_bin" -n --arg vol "$target_vol" --argjson apps "$normalized_apps" --argjson sysctl "$enable_sysctl" \
-        '{targetVolume: $vol, selectedApps: $apps, enableSysctlTuning: $sysctl}' > "$tmp_file"; then
+    if ! "$jq_bin" -n \
+        --arg vol "$target_vol" \
+        --argjson apps "$normalized_apps" \
+        --argjson sysctl "$enable_sysctl" \
+        --arg gov "$cpu_gov" \
+        '{targetVolume: $vol, selectedApps: $apps, enableSysctlTuning: $sysctl, cpuGovernor: $gov}' > "$tmp_file"; then
         rm -f "$tmp_file"
         return 1
     fi
@@ -253,6 +279,145 @@ save_mountfix_config() {
         generate_mounts_list "$config_file" "$config_dir/mounts.list" || true
     else
         : > "$config_dir/mounts.list"
+    fi
+
+    return 0
+}
+
+####################################################################
+# Collect live Tweaks telemetry + persisted tweak config as JSON fields
+####################################################################
+get_tweaks_status_json() {
+    local config_file="${CONFIG_FILE:-/usr/local/AppCentral/MountFix/etc/mountfix.conf}"
+    local swappiness_file="${PROC_SWAPPINESS_FILE:-/proc/sys/vm/swappiness}"
+    local swaps_file="${PROC_SWAPS_FILE:-/proc/swaps}"
+    local gov_file="${CPU_SYS_DIR}/cpu0/cpufreq/scaling_governor"
+    local avail_file="${CPU_SYS_DIR}/cpu0/cpufreq/scaling_available_governors"
+    local cfg_gov cfg_sysctl="false"
+    local cpu_supported="false" active_gov="" avail_json="[]" freqs_json="[]"
+    local swappiness="unknown" swap_used=0 swap_total=0
+    local cfg_gov_esc active_gov_esc swappiness_esc
+
+    cfg_gov=$(get_configured_cpu_governor "$config_file")
+    if [ -f "$config_file" ] && is_sysctl_tuning_enabled "$config_file"; then
+        cfg_sysctl="true"
+    fi
+
+    if [ -r "$gov_file" ]; then
+        cpu_supported="true"
+        active_gov=$(tr -d ' \t\r\n' < "$gov_file" 2>/dev/null || true)
+        if [ -r "$avail_file" ]; then
+            avail_json=$(awk '{
+                printf "["
+                first = 1
+                for (i = 1; i <= NF; i++) {
+                    if (!first) printf ","
+                    first = 0
+                    gsub(/\\/, "\\\\", $i)
+                    gsub(/"/, "\\\"", $i)
+                    printf "\"%s\"", $i
+                }
+                printf "]"
+            }' "$avail_file" 2>/dev/null || echo "[]")
+            [ -z "$avail_json" ] && avail_json="[]"
+        fi
+        freqs_json=$(
+            for f in "${CPU_SYS_DIR}"/cpu[0-9]*/cpufreq/scaling_cur_freq; do
+                [ -r "$f" ] || continue
+                cpu_idx="${f#"${CPU_SYS_DIR}"/cpu}"
+                cpu_idx="${cpu_idx%%/cpufreq/*}"
+                khz=$(tr -d ' \t\r\n' < "$f" 2>/dev/null || true)
+                [ -n "$khz" ] && printf '%s %s\n' "$cpu_idx" "$khz"
+            done | sort -n -k1,1 | awk '
+                BEGIN { printf "["; first = 1 }
+                $2 ~ /^[0-9]+$/ {
+                    if (!first) printf ","
+                    first = 0
+                    printf "%d", int($2 / 1000)
+                }
+                END { printf "]" }
+            '
+        )
+        [ -z "$freqs_json" ] && freqs_json="[]"
+    fi
+
+    if [ -r "$swappiness_file" ]; then
+        swappiness=$(tr -d ' \t\r\n' < "$swappiness_file" 2>/dev/null || echo "unknown")
+        [ -z "$swappiness" ] && swappiness="unknown"
+    fi
+
+    if [ -r "$swaps_file" ]; then
+        swap_totals=$(awk 'NR > 1 && NF >= 4 { total += $3; used += $4 } END { printf "%d %d", used + 0, total + 0 }' "$swaps_file" 2>/dev/null || echo "0 0")
+        swap_used=$(printf '%s' "$swap_totals" | awk '{print $1}')
+        swap_total=$(printf '%s' "$swap_totals" | awk '{print $2}')
+    fi
+
+    cfg_gov_esc=$(json_escape "$cfg_gov")
+    active_gov_esc=$(json_escape "$active_gov")
+    swappiness_esc=$(json_escape "$swappiness")
+
+    printf '"config": {"cpuGovernor": "%s", "enableSysctlTuning": %s}, "runtime": {"cpuFreqSupported": %s, "activeGovernor": "%s", "availableGovernors": %s, "allowedGovernors": ["performance","schedutil","conservative"], "coreFreqsMhz": %s, "swappiness": "%s", "swapUsedKB": %s, "swapTotalKB": %s}\n' \
+        "$cfg_gov_esc" "$cfg_sysctl" "$cpu_supported" "$active_gov_esc" "$avail_json" "$freqs_json" "$swappiness_esc" "$swap_used" "$swap_total"
+}
+
+####################################################################
+# Validate, persist, and immediately apply Tweaks settings
+####################################################################
+save_mountfix_tweaks() {
+    local post_data="${1:-}"
+    local jq_bin gov sysctl current_cfg merged_cfg
+    local gov_file="${CPU_SYS_DIR}/cpu0/cpufreq/scaling_governor"
+
+    jq_bin=$(find_jq) || {
+        echo "jq not found; cannot save tweaks" >&2
+        return 1
+    }
+
+    if ! printf '%s' "$post_data" | "$jq_bin" -e '
+        (type == "object") and
+        ((.cpuGovernor | type) == "string") and
+        ((.enableSysctlTuning | type) == "boolean")
+    ' >/dev/null 2>&1; then
+        echo "Invalid tweaks payload" >&2
+        return 1
+    fi
+
+    gov=$(printf '%s' "$post_data" | "$jq_bin" -r '.cpuGovernor') || return 1
+    sysctl=$(printf '%s' "$post_data" | "$jq_bin" -r 'if .enableSysctlTuning == true then "true" else "false" end') || return 1
+
+    if ! validate_cpu_governor "$gov"; then
+        echo "Unsupported CPU governor '$gov' (allowed: performance, schedutil, conservative)" >&2
+        return 1
+    fi
+
+    if [ -r "$gov_file" ]; then
+        if ! is_cpu_governor_available "$gov"; then
+            echo "CPU governor '$gov' is not available on this kernel" >&2
+            return 1
+        fi
+    fi
+
+    current_cfg=$(load_mountfix_config)
+    merged_cfg=$(printf '%s' "$current_cfg" | "$jq_bin" -c \
+        --arg gov "$gov" \
+        --argjson sysctl "$sysctl" '
+        (if type == "object" then . else {} end)
+        | .targetVolume = (.targetVolume // "")
+        | .selectedApps = (.selectedApps // [])
+        | .enableSysctlTuning = $sysctl
+        | .cpuGovernor = $gov
+    ' 2>/dev/null) || {
+        echo "Failed to merge tweaks into configuration" >&2
+        return 1
+    }
+
+    save_mountfix_config "$merged_cfg" || return 1
+
+    if [ -r "$gov_file" ]; then
+        if ! apply_cpu_governor_value "$gov"; then
+            echo "Saved configuration, but failed to apply CPU governor '$gov' to sysfs" >&2
+            return 1
+        fi
     fi
 
     return 0

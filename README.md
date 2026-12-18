@@ -57,7 +57,8 @@ MountFix distinguishes normal runtime stops from actual system power events via 
 | **Sync back** | User clicks **Sync back** (or **Unmount & Sync-back**) | Mirrors `<target>/AppCentral/<app>/` back to `/volume1/.@plugins/AppCentral/<app>/` using `--delete` (after explicit confirmation) so the HDD copy becomes identical to the SSD copy. |
 | **Delete target** | User clicks **Delete target** | Reclaims SSD space by permanently removing `<target>/AppCentral/<app>` only when the app is stopped, unmounted, and removed from boot config. Runs a read-only `rsync --dry-run` diff preview first, offers **Sync back & Delete target** when SSD differences exist, requires explicit checkbox confirmation (and server-side `confirm=<app>`), and refreshes volume free space. |
 | **Two-tier validation & size cache** | On window open, volume change, **Refresh**, or after per-app actions | Tier 1 (`mode=fast`, `< 50 ms`, zero `du`) verifies mount/boot state via `stat -c %d:%i` and unlocks action buttons immediately, flagging any `configured != mounted` mismatch. Tier 2 (`mode=sizes`) populates disk usage in the background from a 10-minute `tmpfs` cache (`/tmp/mountfix_sizes.cache`) or a batched single-pass `du -sk` (at most 1 `du` per volume), with an on-demand **Refresh** button (`refresh=1`) and automatic invalidation after transfers or deletions. |
-| **Optional `sysctl` tuning** | At boot / `start-stop.sh start` (only if enabled) | Controlled by the **Apply kernel VM/writeback sysctl tuning on boot** checkbox (`enableSysctlTuning`, **off by default**). When enabled, logs previous values and sets `vm.swappiness=1`, `vm.vfs_cache_pressure=10`, `vm.dirty_writeback_centisecs=6000`, `vm.dirty_expire_centisecs=6000`. |
+| **CPU Frequency Governor (Tweaks)** | Immediately on **Apply** in **Tweaks** tab & at boot (`start-stop.sh start`) | Selects between `performance` *(ADM Default)*, `schedutil` *(Recommended)*, and `conservative` (`cpuGovernor` in `etc/mountfix.conf`, default `performance`). Dynamically detects `scaling_available_governors`, displays live active governor and per-core MHz, applies to `/sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_governor` on **Apply**, and reapplies `jq`-free at NAS boot. |
+| **Optional `sysctl` tuning (Tweaks)** | At boot / `start-stop.sh start` (only if enabled) | Controlled by the **Apply kernel VM/writeback sysctl tuning on boot** checkbox in the **Tweaks** tab (`enableSysctlTuning`, **off by default**), with live `vm.swappiness` and swap usage readouts. When enabled, logs previous values and sets `vm.swappiness=1`, `vm.vfs_cache_pressure=10`, `vm.dirty_writeback_centisecs=6000`, `vm.dirty_expire_centisecs=6000`. |
 | **Uninstall guard** | Package uninstall (`CONTROL/pre-uninstall.sh`) | Scans `/proc/mounts` and **blocks real uninstalls** (`exit 1`) if any AppCentral bind mount is still active, listing the mounted apps (automatically skipped during package upgrades). |
 | **HDD Activity Monitor** | User opens the **HDD Monitor** tab and clicks **Start** (`30s`–`12h`) | Runs a read-only background observer in `tmpfs` (`/tmp`) that tracks physical HDD `/proc/diskstats` deltas, detects `standby → active` drive wakeups via `hdparm -C` (without waking sleeping drives), attributes I/O to processes and AppCentral packages using `iotop-static` (or `/proc/<pid>/io` fallback) + `st_dev` correlation, snapshots concurrent TCP clients (`/proc/net/tcp`), and exports `JSON` / `CSV` reports in the browser. |
 | **Security & logging** | Every CGI request & boot/shutdown | Every CGI verifies a valid ADM **administrator** session (`sid` via `admin.cgi`) and enforces `POST` on mutating endpoints. Boot/shutdown actions log to `var/mountfix.log` (auto-rotated) and emit warnings to ADM System Log. |
@@ -71,7 +72,7 @@ MountFix distinguishes normal runtime stops from actual system power events via 
 - **Does not delete target folders** on the SSD automatically when you unmount an app (use the explicit **Delete target** action after verifying the app works on `/volume1`).
 - **Does not allow relocating `MountFix` itself** (blocked both in the UI and server-side).
 - **Does not allow selecting HDD volumes** as migration targets.
-- **Does not modify or restore `sysctl` on `stop`/shutdown.**
+- **Does not modify or restore `cpuGovernor` or `sysctl` on `stop`/shutdown.**
 
 ---
 
@@ -92,6 +93,21 @@ MountFix distinguishes normal runtime stops from actual system power events via 
 3. Choose **Unmount & Sync-back** so the latest SSD data is mirrored back to `/volume1`.
 4. Return to **AppCentral** and **start** the application.
 5. *(Optional)* Once verified on HDD, stop the app again and click **Delete target** in MountFix to inspect any remaining differences and reclaim SSD space.
+
+---
+
+## Tweaks — CPU Frequency Governor & Kernel Sysctl
+
+The **Tweaks** tab consolidates optional kernel/runtime tuning settings with an **Apply-only** workflow (changing selections stages them locally and updates inline descriptions; nothing is saved or written to sysfs until you click **Apply**).
+
+- **CPU Frequency Governor (`cpuGovernor`):**
+  - **Live telemetry:** Shows the active governor and per-core frequencies (MHz) read from `/sys/devices/system/cpu/cpu[0-9]*/cpufreq/`.
+  - **Supported modes:** Exposes only the 3 NAS-appropriate governors (`powersave`, `userspace`, and legacy `ondemand` are intentionally excluded; unsupported options are disabled automatically based on `scaling_available_governors`):
+    - **`performance` *(ADM Default)*** — Keeps CPU cores near maximum clock speed at all times for maximum responsiveness, at the cost of higher idle temperatures and power draw.
+    - **`schedutil` *(Recommended)*** — Modern kernel scheduler-driven scaling: lowers idle clocks and ramps to full turbo in sub-milliseconds under load.
+    - **`conservative`** — Gradually steps clock speeds up and down rather than jumping straight to maximum; lowest power/thermal profile among dynamic modes, with slightly slower burst ramp-up.
+  - **Persistence:** Clicking **Apply** writes the governor immediately to sysfs and persists it to `etc/mountfix.conf` so `S02MountFix` reapplies it `jq`-free on every NAS boot.
+- **Memory & Writeback (`enableSysctlTuning`):** Displays live `vm.swappiness` and swap usage alongside the opt-in boot-time `sysctl` checkbox.
 
 ---
 
@@ -160,17 +176,18 @@ The **HDD Monitor** tab helps you find out **which processes or AppCentral appli
 - **Local development & packaging:** Requires `jq`, `tar`, and `zip`.
   - `./build.sh` — packages the current version from `CONTROL/config.json` into `./out/` without dirtying tracked files.
   - `./build.sh --bump` — increments the SemVer patch version (`MAJOR.MINOR.PATCH`) in `CONTROL/config.json` before packaging.
-  - `./tests/run_all.sh` — runs all 10 behavioural and build verification test suites.
+  - `./tests/run_all.sh` — runs all 11 behavioural and build verification test suites.
 - **CI / Automated Releases:** Pushing to `master` (unless the commit message contains `[skip ci]`) triggers `.github/workflows/release.yml`, which runs `./tests/run_all.sh`, bumps the patch version, tags `v<version>`, and publishes the built `.apk` to GitHub Releases.
 
 ---
 
 ## Developer Reference
 
-- **APKG Layout:** `CONTROL/` (manifest, lifecycle hooks, `lib.sh`, `start-stop.sh`), `webman/` (POSIX `sh` CGIs, `scripts/common.sh`, `scripts/diskwatch.sh`, ExtJS 4 UI `mf_actions.js` / `mf_diskwatch.js` / `mf_core.js` / `mf_main.js` bundled into `mountfix.js`), `etc/` (`mountfix.conf`, generated `mounts.list`), `bin/` (bundled `iotop-static`).
+- **APKG Layout:** `CONTROL/` (manifest, lifecycle hooks, `lib.sh`, `start-stop.sh`), `webman/` (POSIX `sh` CGIs, `scripts/common.sh`, `scripts/diskwatch.sh`, ExtJS 4 UI `mf_actions.js` / `mf_diskwatch.js` / `mf_tweaks.js` / `mf_core.js` / `mf_main.js` bundled into `mountfix.js`), `etc/` (`mountfix.conf`, generated `mounts.list`), `bin/` (bundled `iotop-static`).
 - **CGI API:** All endpoints require a valid ADM administrator `sid`; mutating actions require `POST`.
   - `GET config.cgi?act=get` — returns current config, installed apps (excluding `MountFix`), volumes (SSD/HDD + free space), and package version.
-  - `POST config.cgi?act=set` — validates and saves `{targetVolume, selectedApps, enableSysctlTuning}` and regenerates `etc/mounts.list`.
+  - `POST config.cgi?act=set` — validates and saves `{targetVolume, selectedApps}` (preserving `enableSysctlTuning` and `cpuGovernor` when omitted) and regenerates `etc/mounts.list`.
+  - `GET tweaks.cgi?act=get` / `POST tweaks.cgi?act=apply` — returns live CPU governor/per-core MHz + `vm.swappiness`/swap telemetry and persisted tweak config, or validates, saves `{cpuGovernor, enableSysctlTuning}` (preserving `targetVolume` and `selectedApps`), and immediately applies `cpuGovernor` to sysfs.
   - `GET validate.cgi?act=get&target=VOL[&app=NAME][&mode=full|fast|sizes][&refresh=1]` — returns per-app mount state, `configured`/`mismatch` flags (`mode=fast` skips `du` completely), and cached/batched `du -sk` sizes (`mode=sizes`, backed by `/tmp/mountfix_sizes.cache` with 10-minute TTL; `refresh=1` forces recalculation).
   - `POST mount.cgi?act=mount|unmount&app=NAME&target=VOL` — binds/unbinds the app and atomically syncs boot configuration.
   - `POST migrate.cgi?act=migrate|sync_back&app=NAME&target=VOL[&force=1]` / `GET migrate.cgi?act=status` — starts or polls detached background `rsync` transfers protected by `/tmp/mountfix.lock`.
@@ -180,13 +197,13 @@ The **HDD Monitor** tab helps you find out **which processes or AppCentral appli
   - [docs/ADM-UI-GUIDELINES.md](docs/ADM-UI-GUIDELINES.md) — field-verified ASUSTOR ADM 5.1.5 ExtJS 4 / `adm3.css` rules and UI pitfalls.
   - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — internal IPC, transfer engine, lock protocol, and boot/shutdown lifecycle.
   - [docs/TECHNICAL-REVIEW.md](docs/TECHNICAL-REVIEW.md) — full security/reliability audit, ADM 5.1.5 field verification, and Stage 1–2 implementation history.
-  - [IDEAS.md](IDEAS.md) — engineering proposals and architecture notes (§1 `validate.cgi` optimization A–D, §2 Safe *Delete target*, and §3 *HDD Monitor* v1/v2 all implemented; §4 ARM/ARM64 support in backlog).
+  - [IDEAS.md](IDEAS.md) — engineering proposals and architecture notes (§1 `validate.cgi` optimization A–D, §2 Safe *Delete target*, §3 *HDD Monitor* v1/v2, §6 *Tweaks* tab, and §7 *CPU Frequency Governor* implemented; §4 ARM/ARM64 support and §5 multi-mode swappiness in backlog/testing).
 
 ---
 
 ## Disclaimer & License
 
-> **Use this software at your own risk.** MountFix performs low-level bind-mount, file-mirroring (`rsync --delete`), and optional Linux kernel (`sysctl`) operations. It is provided *"as is"*, without warranty of any kind. The author is not liable for any data loss, system instability, service downtime, or hardware damage. Future ASUSTOR ADM updates may alter how AppCentral or volumes operate.
+> **Use this software at your own risk.** MountFix performs low-level bind-mount, file-mirroring (`rsync --delete`), and optional Linux kernel (`sysctl` / `cpufreq`) operations. It is provided *"as is"*, without warranty of any kind. The author is not liable for any data loss, system instability, service downtime, or hardware damage. Future ASUSTOR ADM updates may alter how AppCentral or volumes operate.
 
 Licensed under the **[MIT License](LICENSE)**.
 

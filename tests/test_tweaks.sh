@@ -1,0 +1,309 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+fail() {
+    echo "FAIL: $*" >&2
+    exit 1
+}
+
+echo "=== Running tweaks & CPU governor tests ==="
+
+# ---------------------------------------------------------------------------
+# 1. validate_cpu_governor whitelist
+# ---------------------------------------------------------------------------
+echo "Test 1: validate_cpu_governor accepts only performance, schedutil, conservative..."
+/bin/sh -c '
+    . "$1/CONTROL/lib.sh"
+    for ok in performance schedutil conservative; do
+        validate_cpu_governor "$ok" || { echo "Expected valid: $ok" >&2; exit 1; }
+    done
+    for bad in "" powersave ondemand userspace "schedutil;id" "performance
+schedutil" "schedutil " "SCHEDUTIL"; do
+        if validate_cpu_governor "$bad"; then
+            echo "Expected invalid: $bad" >&2
+            exit 1
+        fi
+    done
+' _ "$REPO_ROOT"
+
+# ---------------------------------------------------------------------------
+# 2. get_configured_cpu_governor (jq-free, legacy default, invalid fallback)
+# ---------------------------------------------------------------------------
+echo "Test 2: get_configured_cpu_governor reads config jq-free and defaults to performance..."
+CFG_VALID="$TMP_DIR/valid.conf"
+CFG_LEGACY="$TMP_DIR/legacy.conf"
+CFG_INVALID="$TMP_DIR/invalid.conf"
+printf '{"targetVolume":"/volume2","selectedApps":[],"enableSysctlTuning":false,"cpuGovernor":"schedutil"}\n' > "$CFG_VALID"
+printf '{"targetVolume":"/volume2","selectedApps":[],"enableSysctlTuning":true}\n' > "$CFG_LEGACY"
+printf '{"targetVolume":"/volume2","selectedApps":[],"cpuGovernor":"powersave"}\n' > "$CFG_INVALID"
+
+# Minimal PATH without jq
+MIN_PATH="/bin:/usr/bin"
+if command -v jq >/dev/null 2>&1; then
+    NO_JQ_BIN="$TMP_DIR/no_jq_bin"
+    mkdir -p "$NO_JQ_BIN"
+    for cmd in sh grep sed awk tr cat ls head tail wc cut dirname basename mkdir rm mv cp stat date; do
+        p=$(command -v "$cmd" 2>/dev/null || true)
+        [ -n "$p" ] && ln -sf "$p" "$NO_JQ_BIN/$cmd"
+    done
+    MIN_PATH="$NO_JQ_BIN"
+fi
+
+GOT=$(PATH="$MIN_PATH" /bin/sh -c '. "$1/CONTROL/lib.sh" && get_configured_cpu_governor "$2"' _ "$REPO_ROOT" "$CFG_VALID")
+[ "$GOT" = "schedutil" ] || fail "Expected schedutil, got '$GOT'"
+
+GOT=$(PATH="$MIN_PATH" /bin/sh -c '. "$1/CONTROL/lib.sh" && get_configured_cpu_governor "$2"' _ "$REPO_ROOT" "$CFG_LEGACY")
+[ "$GOT" = "performance" ] || fail "Legacy config without cpuGovernor must default to performance, got '$GOT'"
+
+GOT=$(PATH="$MIN_PATH" /bin/sh -c '. "$1/CONTROL/lib.sh" && get_configured_cpu_governor "$2"' _ "$REPO_ROOT" "$TMP_DIR/missing.conf")
+[ "$GOT" = "performance" ] || fail "Missing config must default to performance, got '$GOT'"
+
+GOT=$(PATH="$MIN_PATH" /bin/sh -c '. "$1/CONTROL/lib.sh" && get_configured_cpu_governor "$2"' _ "$REPO_ROOT" "$CFG_INVALID")
+[ "$GOT" = "performance" ] || fail "Invalid cpuGovernor in config must fall back to performance, got '$GOT'"
+
+# ---------------------------------------------------------------------------
+# 3. is_cpu_governor_available & apply_cpu_governor_value
+# ---------------------------------------------------------------------------
+echo "Test 3: is_cpu_governor_available and apply_cpu_governor_value against mock sysfs..."
+MOCK_CPU="$TMP_DIR/sys_cpu"
+mkdir -p "$MOCK_CPU/cpu0/cpufreq" "$MOCK_CPU/cpu1/cpufreq"
+printf 'performance schedutil\n' > "$MOCK_CPU/cpu0/cpufreq/scaling_available_governors"
+printf 'performance\n' > "$MOCK_CPU/cpu0/cpufreq/scaling_governor"
+printf 'performance\n' > "$MOCK_CPU/cpu1/cpufreq/scaling_governor"
+
+CPU_SYS_DIR="$MOCK_CPU" /bin/sh -c '
+    . "$1/CONTROL/lib.sh"
+    is_cpu_governor_available schedutil || exit 1
+    is_cpu_governor_available performance || exit 1
+    if is_cpu_governor_available conservative; then exit 1; fi
+    apply_cpu_governor_value schedutil || exit 1
+' _ "$REPO_ROOT"
+
+[ "$(cat "$MOCK_CPU/cpu0/cpufreq/scaling_governor")" = "schedutil" ] || fail "cpu0 governor not updated to schedutil"
+[ "$(cat "$MOCK_CPU/cpu1/cpufreq/scaling_governor")" = "schedutil" ] || fail "cpu1 governor not updated to schedutil"
+
+# Unavailable governor must fail and leave files untouched
+if CPU_SYS_DIR="$MOCK_CPU" /bin/sh -c '. "$1/CONTROL/lib.sh" && apply_cpu_governor_value conservative' _ "$REPO_ROOT" 2>/dev/null; then
+    fail "apply_cpu_governor_value must reject governor missing from scaling_available_governors"
+fi
+[ "$(cat "$MOCK_CPU/cpu0/cpufreq/scaling_governor")" = "schedutil" ] || fail "cpu0 governor modified after rejected apply"
+
+# Missing cpufreq dir must fail cleanly
+if CPU_SYS_DIR="$TMP_DIR/no_cpufreq" /bin/sh -c '. "$1/CONTROL/lib.sh" && apply_cpu_governor_value schedutil' _ "$REPO_ROOT" 2>/dev/null; then
+    fail "apply_cpu_governor_value must fail when cpufreq sysfs is absent"
+fi
+
+# ---------------------------------------------------------------------------
+# 4. CONTROL/start-stop.sh start/stop CPU governor behavior (jq-free)
+# ---------------------------------------------------------------------------
+echo "Test 4: start-stop.sh applies configured governor on start (jq-free), skips on stop..."
+BOOT_CPU="$TMP_DIR/boot_cpu"
+mkdir -p "$BOOT_CPU/cpu0/cpufreq" "$BOOT_CPU/cpu1/cpufreq"
+printf 'performance schedutil conservative\n' > "$BOOT_CPU/cpu0/cpufreq/scaling_available_governors"
+printf 'performance\n' > "$BOOT_CPU/cpu0/cpufreq/scaling_governor"
+printf 'performance\n' > "$BOOT_CPU/cpu1/cpufreq/scaling_governor"
+
+BOOT_ETC="$TMP_DIR/boot_etc"
+mkdir -p "$BOOT_ETC"
+printf '{"targetVolume":"","selectedApps":[],"enableSysctlTuning":false,"cpuGovernor":"schedutil"}\n' > "$BOOT_ETC/mountfix.conf"
+: > "$BOOT_ETC/mounts.list"
+BOOT_LOG="$TMP_DIR/boot.log"
+
+PATH="$MIN_PATH" \
+MOUNTFIX_LIB_SH="$REPO_ROOT/CONTROL/lib.sh" \
+CONFIG_FILE="$BOOT_ETC/mountfix.conf" \
+MOUNTS_LIST_FILE="$BOOT_ETC/mounts.list" \
+MOUNTFIX_LOG_FILE="$BOOT_LOG" \
+ADM_SYSLOG_BIN="/nonexistent" \
+PROC_MOUNTS="$TMP_DIR/empty_mounts" \
+CPU_SYS_DIR="$BOOT_CPU" \
+sh "$REPO_ROOT/CONTROL/start-stop.sh" start >/dev/null
+
+[ "$(cat "$BOOT_CPU/cpu0/cpufreq/scaling_governor")" = "schedutil" ] || fail "start-stop.sh start did not apply schedutil to cpu0"
+[ "$(cat "$BOOT_CPU/cpu1/cpufreq/scaling_governor")" = "schedutil" ] || fail "start-stop.sh start did not apply schedutil to cpu1"
+grep -q "Applying CPU governor: performance -> schedutil" "$BOOT_LOG" || fail "start log must record previous -> target governor: $(cat "$BOOT_LOG")"
+
+# Stop must NOT touch scaling_governor
+PATH="$MIN_PATH" \
+MOUNTFIX_LIB_SH="$REPO_ROOT/CONTROL/lib.sh" \
+CONFIG_FILE="$BOOT_ETC/mountfix.conf" \
+MOUNTS_LIST_FILE="$BOOT_ETC/mounts.list" \
+MOUNTFIX_LOG_FILE="$BOOT_LOG" \
+ADM_SYSLOG_BIN="/nonexistent" \
+PROC_MOUNTS="$TMP_DIR/empty_mounts" \
+CPU_SYS_DIR="$BOOT_CPU" \
+sh "$REPO_ROOT/CONTROL/start-stop.sh" stop >/dev/null
+
+[ "$(cat "$BOOT_CPU/cpu0/cpufreq/scaling_governor")" = "schedutil" ] || fail "start-stop.sh stop must not alter scaling_governor"
+
+# Unsupported governor on host logs warning and still exits 0 (does not block boot)
+printf 'performance\n' > "$BOOT_CPU/cpu0/cpufreq/scaling_available_governors"
+printf 'performance\n' > "$BOOT_CPU/cpu0/cpufreq/scaling_governor"
+BOOT_LOG2="$TMP_DIR/boot2.log"
+PATH="$MIN_PATH" \
+MOUNTFIX_LIB_SH="$REPO_ROOT/CONTROL/lib.sh" \
+CONFIG_FILE="$BOOT_ETC/mountfix.conf" \
+MOUNTS_LIST_FILE="$BOOT_ETC/mounts.list" \
+MOUNTFIX_LOG_FILE="$BOOT_LOG2" \
+ADM_SYSLOG_BIN="/nonexistent" \
+PROC_MOUNTS="$TMP_DIR/empty_mounts" \
+CPU_SYS_DIR="$BOOT_CPU" \
+sh "$REPO_ROOT/CONTROL/start-stop.sh" start >/dev/null 2>&1
+
+grep -q "not available" "$BOOT_LOG2" || fail "Expected warning when configured governor is unavailable: $(cat "$BOOT_LOG2")"
+
+# ---------------------------------------------------------------------------
+# 5. Cross-tab config preservation & validation in save_mountfix_config
+# ---------------------------------------------------------------------------
+echo "Test 5: save_mountfix_config preserves tweak keys when omitted and rejects invalid cpuGovernor..."
+ISO_VOL1="$TMP_DIR/iso_vol1"
+ISO_ETC="$TMP_DIR/iso_etc"
+mkdir -p "$ISO_VOL1/.@plugins/AppCentral/demoapp" "$ISO_ETC"
+printf '{"targetVolume":"/volume2","selectedApps":[{"name":"demoapp"}],"enableSysctlTuning":true,"cpuGovernor":"schedutil"}\n' > "$ISO_ETC/mountfix.conf"
+
+# Saving from App Relocation (omitting enableSysctlTuning and cpuGovernor) must preserve both
+(
+    export DIR_VOL1="$ISO_VOL1"
+    export CONFIG_FILE="$ISO_ETC/mountfix.conf"
+    export MF_CONFIG_DIR="$ISO_ETC"
+    . "$REPO_ROOT/webman/scripts/common.sh"
+    save_mountfix_config '{"targetVolume":"/volume2","selectedApps":[]}'
+) || fail "save_mountfix_config failed when tweak keys omitted"
+
+jq -e '.enableSysctlTuning == true and .cpuGovernor == "schedutil" and (.selectedApps | length == 0)' "$ISO_ETC/mountfix.conf" >/dev/null \
+    || fail "save_mountfix_config clobbered tweak keys: $(cat "$ISO_ETC/mountfix.conf")"
+
+# Invalid cpuGovernor must be rejected without modifying mountfix.conf
+for bad_payload in \
+    '{"targetVolume":"/volume2","selectedApps":[],"cpuGovernor":"powersave"}' \
+    '{"targetVolume":"/volume2","selectedApps":[],"cpuGovernor":123}'; do
+    if (
+        export DIR_VOL1="$ISO_VOL1"
+        export CONFIG_FILE="$ISO_ETC/mountfix.conf"
+        export MF_CONFIG_DIR="$ISO_ETC"
+        . "$REPO_ROOT/webman/scripts/common.sh"
+        save_mountfix_config "$bad_payload" 2>/dev/null
+    ); then
+        fail "save_mountfix_config accepted invalid payload: $bad_payload"
+    fi
+done
+
+# ---------------------------------------------------------------------------
+# 6. webman/tweaks.cgi: auth, POST enforcement, GET status, POST apply
+# ---------------------------------------------------------------------------
+echo "Test 6: tweaks.cgi auth, GET status (supported & unsupported), and POST apply..."
+MOCK_ADM_AUTH="$TMP_DIR/mock_admin.cgi"
+cat > "$MOCK_ADM_AUTH" <<'EOF'
+#!/bin/sh
+case "${QUERY_STRING:-}" in
+    *"sid=valid_admin_sid"*) printf 'Content-Type: application/json\r\n\r\n{"success": true}\n' ;;
+    *) printf 'Content-Type: application/json\r\n\r\n{"success": false}\n' ;;
+esac
+EOF
+chmod +x "$MOCK_ADM_AUTH"
+
+CGI_CPU="$TMP_DIR/cgi_cpu"
+mkdir -p "$CGI_CPU/cpu0/cpufreq" "$CGI_CPU/cpu1/cpufreq"
+printf 'performance schedutil\n' > "$CGI_CPU/cpu0/cpufreq/scaling_available_governors"
+printf 'performance\n' > "$CGI_CPU/cpu0/cpufreq/scaling_governor"
+printf 'performance\n' > "$CGI_CPU/cpu1/cpufreq/scaling_governor"
+printf '1630000\n' > "$CGI_CPU/cpu0/cpufreq/scaling_cur_freq"
+printf '1720000\n' > "$CGI_CPU/cpu1/cpufreq/scaling_cur_freq"
+
+MOCK_SWAPPINESS="$TMP_DIR/swappiness"
+printf '60\n' > "$MOCK_SWAPPINESS"
+MOCK_SWAPS="$TMP_DIR/swaps"
+cat > "$MOCK_SWAPS" <<'EOF'
+Filename				Type		Size	Used	Priority
+/dev/md126                              partition	2097148	1024	-2
+EOF
+
+CGI_VOL1="$TMP_DIR/cgi_vol1"
+CGI_ETC="$TMP_DIR/cgi_etc"
+mkdir -p "$CGI_VOL1/.@plugins/AppCentral/docker-ce" "$CGI_ETC"
+# Legacy config without cpuGovernor
+printf '{"targetVolume":"/volume2","selectedApps":[{"name":"docker-ce"}],"enableSysctlTuning":false}\n' > "$CGI_ETC/mountfix.conf"
+
+run_tweaks_cgi() {
+    local method="$1"
+    local qs="$2"
+    local body="${3:-}"
+    local cpu_dir="${4:-$CGI_CPU}"
+    printf '%s' "$body" | \
+        REQUEST_METHOD="$method" \
+        QUERY_STRING="$qs" \
+        ADM_AUTH_CGI="$MOCK_ADM_AUTH" \
+        MOUNTFIX_WEBMAN_COMMON_SH="$REPO_ROOT/webman/scripts/common.sh" \
+        MOUNTFIX_LIB_SH="$REPO_ROOT/CONTROL/lib.sh" \
+        DIR_VOL1="$CGI_VOL1" \
+        CONFIG_FILE="$CGI_ETC/mountfix.conf" \
+        MF_CONFIG_DIR="$CGI_ETC" \
+        CPU_SYS_DIR="$cpu_dir" \
+        PROC_SWAPPINESS_FILE="$MOCK_SWAPPINESS" \
+        PROC_SWAPS_FILE="$MOCK_SWAPS" \
+        sh "$REPO_ROOT/webman/tweaks.cgi" | sed '1,/^\r*$/d'
+}
+
+# Auth fail-closed
+OUT=$(run_tweaks_cgi GET "act=get&sid=bad_sid")
+jq -e '.success == false and (.error | test("Unauthorized"))' >/dev/null <<<"$OUT" \
+    || fail "tweaks.cgi must reject invalid sid: $OUT"
+
+# POST required on apply
+OUT=$(run_tweaks_cgi GET "act=apply&sid=valid_admin_sid")
+jq -e '.success == false and (.error | test("POST required"))' >/dev/null <<<"$OUT" \
+    || fail "tweaks.cgi?act=apply must require POST: $OUT"
+
+# Invalid action
+OUT=$(run_tweaks_cgi GET "act=bogus&sid=valid_admin_sid")
+jq -e '.success == false and .error == "Invalid action"' >/dev/null <<<"$OUT" \
+    || fail "tweaks.cgi must reject unknown action: $OUT"
+
+# GET status on supported host (legacy config defaults cpuGovernor -> performance)
+OUT=$(run_tweaks_cgi GET "act=get&sid=valid_admin_sid")
+jq -e '
+    .success == true and
+    .config.cpuGovernor == "performance" and
+    .config.enableSysctlTuning == false and
+    .runtime.cpuFreqSupported == true and
+    .runtime.activeGovernor == "performance" and
+    .runtime.availableGovernors == ["performance", "schedutil"] and
+    .runtime.allowedGovernors == ["performance", "schedutil", "conservative"] and
+    .runtime.coreFreqsMhz == [1630, 1720] and
+    .runtime.swappiness == "60" and
+    .runtime.swapUsedKB == 1024 and
+    .runtime.swapTotalKB == 2097148
+' >/dev/null <<<"$OUT" || fail "tweaks.cgi?act=get response mismatch: $OUT"
+
+# GET status when cpufreq is absent
+OUT=$(run_tweaks_cgi GET "act=get&sid=valid_admin_sid" "" "$TMP_DIR/no_cpufreq")
+jq -e '.success == true and .runtime.cpuFreqSupported == false and (.runtime.availableGovernors | length == 0) and (.runtime.coreFreqsMhz | length == 0)' >/dev/null <<<"$OUT" \
+    || fail "tweaks.cgi?act=get unsupported host mismatch: $OUT"
+
+# POST apply valid governor + sysctl: persists tweaks, preserves targetVolume & selectedApps, updates sysfs
+OUT=$(run_tweaks_cgi POST "act=apply&sid=valid_admin_sid" '{"cpuGovernor":"schedutil","enableSysctlTuning":true}')
+jq -e '.success == true and .config.cpuGovernor == "schedutil" and .config.enableSysctlTuning == true and .runtime.activeGovernor == "schedutil"' >/dev/null <<<"$OUT" \
+    || fail "tweaks.cgi?act=apply failed: $OUT"
+
+[ "$(cat "$CGI_CPU/cpu0/cpufreq/scaling_governor")" = "schedutil" ] || fail "tweaks.cgi apply did not write cpu0 governor"
+[ "$(cat "$CGI_CPU/cpu1/cpufreq/scaling_governor")" = "schedutil" ] || fail "tweaks.cgi apply did not write cpu1 governor"
+jq -e '.targetVolume == "/volume2" and .selectedApps == [{"name":"docker-ce"}] and .enableSysctlTuning == true and .cpuGovernor == "schedutil"' "$CGI_ETC/mountfix.conf" >/dev/null \
+    || fail "tweaks.cgi apply clobbered App Relocation config: $(cat "$CGI_ETC/mountfix.conf")"
+
+# POST apply unavailable governor (conservative not in scaling_available_governors) -> fails without mutating config or sysfs
+OUT=$(run_tweaks_cgi POST "act=apply&sid=valid_admin_sid" '{"cpuGovernor":"conservative","enableSysctlTuning":false}')
+jq -e '.success == false and (.error | test("not available"))' >/dev/null <<<"$OUT" \
+    || fail "tweaks.cgi apply must reject unavailable governor: $OUT"
+jq -e '.cpuGovernor == "schedutil" and .enableSysctlTuning == true' "$CGI_ETC/mountfix.conf" >/dev/null \
+    || fail "Rejected tweaks.cgi apply mutated mountfix.conf"
+
+# POST apply disallowed governor (powersave) -> fails
+OUT=$(run_tweaks_cgi POST "act=apply&sid=valid_admin_sid" '{"cpuGovernor":"powersave","enableSysctlTuning":false}')
+jq -e '.success == false' >/dev/null <<<"$OUT" \
+    || fail "tweaks.cgi apply must reject powersave: $OUT"
+
+echo "ALL TWEAKS TESTS PASSED!"
