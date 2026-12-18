@@ -306,4 +306,119 @@ OUT=$(run_tweaks_cgi POST "act=apply&sid=valid_admin_sid" '{"cpuGovernor":"power
 jq -e '.success == false' >/dev/null <<<"$OUT" \
     || fail "tweaks.cgi apply must reject powersave: $OUT"
 
+# ---------------------------------------------------------------------------
+# 7. validate_swappiness_mode & get_configured_swappiness_mode (jq-free)
+# ---------------------------------------------------------------------------
+echo "Test 7: validate_swappiness_mode and jq-free get_configured_swappiness_mode..."
+/bin/sh -c '
+    . "$1/CONTROL/lib.sh"
+    for ok in default low_swap emergency; do
+        validate_swappiness_mode "$ok" || { echo "Expected valid: $ok" >&2; exit 1; }
+    done
+    for bad in "" off zero EMERGENCY "emergency;id" "default
+low_swap" "low_swap "; do
+        if validate_swappiness_mode "$bad"; then
+            echo "Expected invalid: $bad" >&2
+            exit 1
+        fi
+    done
+' _ "$REPO_ROOT"
+
+CFG_SW_EMERG="$TMP_DIR/sw_emerg.conf"
+CFG_SW_LOW="$TMP_DIR/sw_low.conf"
+CFG_SW_DEF="$TMP_DIR/sw_def.conf"
+CFG_SW_LEGACY_TRUE="$TMP_DIR/sw_legacy_true.conf"
+CFG_SW_LEGACY_FALSE="$TMP_DIR/sw_legacy_false.conf"
+CFG_SW_BAD="$TMP_DIR/sw_bad.conf"
+printf '{"targetVolume":"","selectedApps":[],"enableSysctlTuning":true,"swappinessMode":"emergency"}\n' > "$CFG_SW_EMERG"
+printf '{"targetVolume":"","selectedApps":[],"enableSysctlTuning":true,"swappinessMode":"low_swap"}\n' > "$CFG_SW_LOW"
+printf '{"targetVolume":"","selectedApps":[],"enableSysctlTuning":false,"swappinessMode":"default"}\n' > "$CFG_SW_DEF"
+printf '{"targetVolume":"","selectedApps":[],"enableSysctlTuning":true}\n' > "$CFG_SW_LEGACY_TRUE"
+printf '{"targetVolume":"","selectedApps":[],"enableSysctlTuning":false}\n' > "$CFG_SW_LEGACY_FALSE"
+printf '{"targetVolume":"","selectedApps":[],"enableSysctlTuning":true,"swappinessMode":"bogus"}\n' > "$CFG_SW_BAD"
+
+GOT=$(PATH="$MIN_PATH" /bin/sh -c '. "$1/CONTROL/lib.sh" && get_configured_swappiness_mode "$2"' _ "$REPO_ROOT" "$CFG_SW_EMERG")
+[ "$GOT" = "emergency" ] || fail "Expected emergency, got '$GOT'"
+
+GOT=$(PATH="$MIN_PATH" /bin/sh -c '. "$1/CONTROL/lib.sh" && get_configured_swappiness_mode "$2"' _ "$REPO_ROOT" "$CFG_SW_LOW")
+[ "$GOT" = "low_swap" ] || fail "Expected low_swap, got '$GOT'"
+
+GOT=$(PATH="$MIN_PATH" /bin/sh -c '. "$1/CONTROL/lib.sh" && get_configured_swappiness_mode "$2"' _ "$REPO_ROOT" "$CFG_SW_DEF")
+[ "$GOT" = "default" ] || fail "Expected default, got '$GOT'"
+
+GOT=$(PATH="$MIN_PATH" /bin/sh -c '. "$1/CONTROL/lib.sh" && get_configured_swappiness_mode "$2"' _ "$REPO_ROOT" "$CFG_SW_LEGACY_TRUE")
+[ "$GOT" = "low_swap" ] || fail "Legacy enableSysctlTuning=true must map to low_swap, got '$GOT'"
+
+GOT=$(PATH="$MIN_PATH" /bin/sh -c '. "$1/CONTROL/lib.sh" && get_configured_swappiness_mode "$2"' _ "$REPO_ROOT" "$CFG_SW_LEGACY_FALSE")
+[ "$GOT" = "default" ] || fail "Legacy enableSysctlTuning=false must map to default, got '$GOT'"
+
+GOT=$(PATH="$MIN_PATH" /bin/sh -c '. "$1/CONTROL/lib.sh" && get_configured_swappiness_mode "$2"' _ "$REPO_ROOT" "$TMP_DIR/nonexistent_sw.conf")
+[ "$GOT" = "default" ] || fail "Missing config must map to default, got '$GOT'"
+
+GOT=$(PATH="$MIN_PATH" /bin/sh -c '. "$1/CONTROL/lib.sh" && get_configured_swappiness_mode "$2"' _ "$REPO_ROOT" "$CFG_SW_BAD")
+[ "$GOT" = "low_swap" ] || fail "Invalid swappinessMode with enableSysctlTuning=true must fall back to low_swap, got '$GOT'"
+
+# ---------------------------------------------------------------------------
+# 8. apply_swappiness_mode_value & apply_docker_cgroup_swappiness
+# ---------------------------------------------------------------------------
+echo "Test 8: apply_swappiness_mode_value applies sysctl and Docker cgroup v1 swappiness..."
+SW_SYSCTL_LOG="$TMP_DIR/sw_sysctl.log"
+MOCK_SW_SYSCTL="$TMP_DIR/mock_sw_sysctl"
+cat > "$MOCK_SW_SYSCTL" <<EOF
+#!/bin/sh
+echo "\$*" >> "$SW_SYSCTL_LOG"
+exit 0
+EOF
+chmod +x "$MOCK_SW_SYSCTL"
+
+MOCK_CGROUP="$TMP_DIR/cgroup_mem"
+mkdir -p "$MOCK_CGROUP/docker/cid1" "$MOCK_CGROUP/docker/cid2"
+printf '1\n' > "$MOCK_CGROUP/docker/memory.swappiness"
+printf '1\n' > "$MOCK_CGROUP/docker/cid1/memory.swappiness"
+printf '1\n' > "$MOCK_CGROUP/docker/cid2/memory.swappiness"
+
+# low_swap
+: > "$SW_SYSCTL_LOG"
+SYSCTL_BIN="$MOCK_SW_SYSCTL" CGROUP_MEM_DIR="$MOCK_CGROUP" \
+    /bin/sh -c '. "$1/CONTROL/lib.sh" && apply_swappiness_mode_value low_swap 0' _ "$REPO_ROOT"
+grep -q -- "-w vm.swappiness=1" "$SW_SYSCTL_LOG" || fail "low_swap must set vm.swappiness=1"
+grep -q -- "-w vm.vfs_cache_pressure=10" "$SW_SYSCTL_LOG" || fail "low_swap must set vm.vfs_cache_pressure=10"
+grep -q -- "-w vm.dirty_writeback_centisecs=6000" "$SW_SYSCTL_LOG" || fail "low_swap must set dirty_writeback_centisecs=6000"
+grep -q -- "-w vm.dirty_expire_centisecs=6000" "$SW_SYSCTL_LOG" || fail "low_swap must set dirty_expire_centisecs=6000"
+
+# emergency with Docker cgroup v1
+: > "$SW_SYSCTL_LOG"
+SYSCTL_BIN="$MOCK_SW_SYSCTL" CGROUP_MEM_DIR="$MOCK_CGROUP" \
+    /bin/sh -c '. "$1/CONTROL/lib.sh" && apply_swappiness_mode_value emergency 0' _ "$REPO_ROOT"
+grep -q -- "-w vm.swappiness=0" "$SW_SYSCTL_LOG" || fail "emergency must set vm.swappiness=0"
+grep -q -- "-w vm.vfs_cache_pressure=100" "$SW_SYSCTL_LOG" || fail "emergency must set vm.vfs_cache_pressure=100"
+grep -q -- "-w vm.dirty_writeback_centisecs=6000" "$SW_SYSCTL_LOG" || fail "emergency must set dirty_writeback_centisecs=6000"
+grep -q -- "-w vm.dirty_expire_centisecs=6000" "$SW_SYSCTL_LOG" || fail "emergency must set dirty_expire_centisecs=6000"
+[ "$(cat "$MOCK_CGROUP/docker/memory.swappiness")" = "0" ] || fail "docker root cgroup swappiness not set to 0"
+[ "$(cat "$MOCK_CGROUP/docker/cid1/memory.swappiness")" = "0" ] || fail "docker cid1 cgroup swappiness not set to 0"
+[ "$(cat "$MOCK_CGROUP/docker/cid2/memory.swappiness")" = "0" ] || fail "docker cid2 cgroup swappiness not set to 0"
+
+# emergency when Docker cgroup dir is absent must still succeed
+: > "$SW_SYSCTL_LOG"
+SYSCTL_BIN="$MOCK_SW_SYSCTL" CGROUP_MEM_DIR="$TMP_DIR/no_cgroup" \
+    /bin/sh -c '. "$1/CONTROL/lib.sh" && apply_swappiness_mode_value emergency 0' _ "$REPO_ROOT" \
+    || fail "emergency must succeed when Docker cgroup v1 dir is absent"
+
+# default with restore=0 is a no-op
+: > "$SW_SYSCTL_LOG"
+SYSCTL_BIN="$MOCK_SW_SYSCTL" CGROUP_MEM_DIR="$MOCK_CGROUP" \
+    /bin/sh -c '. "$1/CONTROL/lib.sh" && apply_swappiness_mode_value default 0' _ "$REPO_ROOT"
+[ ! -s "$SW_SYSCTL_LOG" ] || fail "default with restore=0 must not invoke sysctl"
+
+# default with restore=1 restores ADM defaults (60/100/500/3000 + docker cgroup 60)
+: > "$SW_SYSCTL_LOG"
+SYSCTL_BIN="$MOCK_SW_SYSCTL" CGROUP_MEM_DIR="$MOCK_CGROUP" \
+    /bin/sh -c '. "$1/CONTROL/lib.sh" && apply_swappiness_mode_value default 1' _ "$REPO_ROOT"
+grep -q -- "-w vm.swappiness=60" "$SW_SYSCTL_LOG" || fail "default restore must set vm.swappiness=60"
+grep -q -- "-w vm.vfs_cache_pressure=100" "$SW_SYSCTL_LOG" || fail "default restore must set vm.vfs_cache_pressure=100"
+grep -q -- "-w vm.dirty_writeback_centisecs=500" "$SW_SYSCTL_LOG" || fail "default restore must set dirty_writeback_centisecs=500"
+grep -q -- "-w vm.dirty_expire_centisecs=3000" "$SW_SYSCTL_LOG" || fail "default restore must set dirty_expire_centisecs=3000"
+[ "$(cat "$MOCK_CGROUP/docker/memory.swappiness")" = "60" ] || fail "default restore must set docker cgroup swappiness to 60"
+[ "$(cat "$MOCK_CGROUP/docker/cid1/memory.swappiness")" = "60" ] || fail "default restore must set docker cid1 swappiness to 60"
+
 echo "ALL TWEAKS TESTS PASSED!"
