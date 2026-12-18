@@ -337,10 +337,6 @@ Ext.define('AS.ARC.apps.MountFix.Actions', {
                 verField.update('v' + Ext.String.htmlEncode(newConfig.version));
             }
         }
-        var sysctlChk = page.win.down('#chkSysctlTuning');
-        if (sysctlChk && sysctlChk.setValue) {
-            sysctlChk.setValue(!!(newConfig.config && newConfig.config.enableSysctlTuning));
-        }
     },
 
     getMfConfig: function () {
@@ -348,8 +344,6 @@ Ext.define('AS.ARC.apps.MountFix.Actions', {
         var panel = page.win.down('#mainPanel');
         // Retrieving data from the form
         var values = panel.getValues();
-        var sysctlChk = page.win.down('#chkSysctlTuning');
-        values.enableSysctlTuning = !!(sysctlChk && sysctlChk.getValue && sysctlChk.getValue());
         // 2. Grid (applications)
         var grid = page.win.down('#appGrid');
         values.selectedApps = grid
@@ -1185,14 +1179,19 @@ Ext.define('AS.ARC.apps.MountFix.Actions', {
             '1. Stop the app in AppCentral &rarr; 2. <b>Copy to target</b> &rarr; 3. <b>Mount</b> &rarr; 4. Start the app.<br><br>' +
             '<b>Move back to HDD (SSD &rarr; HDD):</b><br>' +
             '1. Stop the app in AppCentral &rarr; 2. <b>Unmount &amp; Sync-back</b> &rarr; 3. Start the app &rarr; 4. (Optional) once verified, stop the app and click <b>Delete target</b> to reclaim SSD space.<br><br>' +
+            '<b>Tweaks (CPU Frequency Governor &amp; Kernel Sysctl):</b><br>' +
+            'Use the <b>Tweaks</b> tab to tune CPU scaling and optional boot-time <code>sysctl</code> settings (changes take effect only when you click <b>Apply</b>):<br>' +
+            '&bull; <b>performance (ADM Default):</b> Keeps CPU cores near maximum clock speed at all times for lowest latency, with higher idle power/thermals.<br>' +
+            '&bull; <b>schedutil (Recommended):</b> Scheduler-driven scaling — lowers idle clocks and ramps to full turbo in sub-milliseconds under load.<br>' +
+            '&bull; <b>conservative:</b> Gradually steps clocks up and down for lowest dynamic power/heat, with slightly slower burst ramp-up.<br>' +
+            '&bull; Kernel <code>sysctl</code> tuning is optional (off by default) and applies on boot only.<br><br>' +
             '<b>HDD Monitor (also useful on HDD-only NAS):</b><br>' +
             'Even without an SSD volume, you can use the <b>HDD Monitor</b> tab (read-only, all state in RAM <code>/tmp</code>) to see which processes, AppCentral packages, or network clients wake your mechanical drives from standby. Double-click any <b>Timeline</b> row for full event details, or use <b>Export</b> (JSON/CSV).<br><br>' +
             '<b>Important safety rules:</b><br>' +
             '&bull; Always stop an application before copying, mounting, unmounting, syncing back, or deleting target data.<br>' +
             '&bull; <b>Sync back</b> and overwriting an existing target use mirror mode (<code>--delete</code>).<br>' +
             '&bull; <b>Delete target</b> previews SSD vs. HDD differences first and requires explicit confirmation.<br>' +
-            '&bull; Unmount all apps before uninstalling MountFix (uninstall is blocked while mounts are active).<br>' +
-            '&bull; Kernel <code>sysctl</code> tuning is optional (off by default) and applies on boot only.<br><br>' +
+            '&bull; Unmount all apps before uninstalling MountFix (uninstall is blocked while mounts are active).<br><br>' +
             '<a href="' + docUrl + '" target="_blank" rel="noopener noreferrer" style="color: #007dff; text-decoration: underline;">' +
             'Open full documentation on GitHub &rarr;</a>' +
             '</div>';

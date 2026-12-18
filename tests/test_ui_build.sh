@@ -48,6 +48,15 @@ DW_AJAX_CALLS=$(grep -c "AS\.ARC\.ajax({" webman/mf_diskwatch.js)
 DW_FAILURE_RET=$(grep -c "enableFailureReturn: true" webman/mf_diskwatch.js)
 [ "$DW_AJAX_CALLS" -eq "$DW_FAILURE_RET" ] || { echo "FAIL: every AS.ARC.ajax call in mf_diskwatch.js must set enableFailureReturn: true ($DW_FAILURE_RET/$DW_AJAX_CALLS)"; exit 1; }
 
+[ -f webman/mf_tweaks.js ] || { echo "FAIL: webman/mf_tweaks.js missing"; exit 1; }
+TW_AJAX_CALLS=$(grep -c "AS\.ARC\.ajax({" webman/mf_tweaks.js)
+TW_FAILURE_RET=$(grep -c "enableFailureReturn: true" webman/mf_tweaks.js)
+[ "$TW_AJAX_CALLS" -gt 0 ] && [ "$TW_AJAX_CALLS" -eq "$TW_FAILURE_RET" ] || { echo "FAIL: every AS.ARC.ajax call in mf_tweaks.js must set enableFailureReturn: true ($TW_FAILURE_RET/$TW_AJAX_CALLS)"; exit 1; }
+
+grep -q "AS.ARC.apps.MountFix.Tweaks" webman/mountfix.js || { echo "FAIL: MountFix.Tweaks mixin missing from mountfix.js"; exit 1; }
+grep -q "tweaks.cgi" webman/mountfix.js || { echo "FAIL: tweaks.cgi reference missing from mountfix.js"; exit 1; }
+grep -q "CPU Frequency Governor" webman/mountfix.js || { echo "FAIL: CPU Frequency Governor UI/Help missing from mountfix.js"; exit 1; }
+
 grep -q "stopDiskwatchPolling" webman/mountfix.js || { echo "FAIL: stopDiskwatchPolling missing from mountfix.js"; exit 1; }
 grep -q "HDD Monitor" webman/mountfix.js || { echo "FAIL: HDD Monitor tab missing from mountfix.js"; exit 1; }
 grep -q "value: 3600" webman/mountfix.js || { echo "FAIL: 1h duration preset missing from mountfix.js"; exit 1; }
@@ -445,12 +454,10 @@ assert.strictEqual(hintHtml, '&nbsp;', 'actionHint must clear for stopped app');
 
 let verHtml = '';
 let setTitleCalled = false;
-let sysctlVal = null;
 p = makePage();
 p.win.setTitle = () => { setTitleCalled = true; };
 p.win.down = (sel) => {
     if (sel === '#displayVersion') return { update(h) { verHtml = h; } };
-    if (sel === '#chkSysctlTuning') return { setValue(v) { sysctlVal = v; }, getValue: () => sysctlVal };
     if (sel === '#mainPanel') return { getValues: () => ({ targetVolume: '/volume2' }) };
     if (sel === '#appGrid') return { getStore: () => ({ loadData() {}, data: { items: [] } }) };
     return null;
@@ -458,10 +465,8 @@ p.win.down = (sel) => {
 p.setMfConfig({ config: { targetVolume: '/volume2', selectedApps: [], enableSysctlTuning: true }, apps: [], volumes: [], version: '0.0.0.111' });
 assert.strictEqual(setTitleCalled, false, 'setMfConfig must NOT call win.setTitle (breaks ADM header icon)');
 assert.strictEqual(verHtml, 'v0.0.0.111', 'setMfConfig must display version in footer #displayVersion');
-assert.strictEqual(sysctlVal, true, 'setMfConfig must set #chkSysctlTuning from config.enableSysctlTuning');
-assert.strictEqual(p.getMfConfig().enableSysctlTuning, true, 'getMfConfig must return boolean enableSysctlTuning=true');
-sysctlVal = false;
-assert.strictEqual(p.getMfConfig().enableSysctlTuning, false, 'getMfConfig must return boolean enableSysctlTuning=false');
+assert.strictEqual(p.getMfConfig().enableSysctlTuning, undefined, 'getMfConfig (App Relocation) must omit enableSysctlTuning (owned by Tweaks tab)');
+assert.strictEqual(p.getMfConfig().cpuGovernor, undefined, 'getMfConfig (App Relocation) must omit cpuGovernor (owned by Tweaks tab)');
 
 // 21. showHelpDialog opens scrollable AS.ARC.subWindow (when available) or msgWindow fallback with GitHub link
 createdDialogs = [];
@@ -1025,6 +1030,151 @@ dwProto.applyDiskwatchStatus.call(truncPage, {
 });
 assert(capturedProgress.includes('20:01\u201302:01'), 'Completed status must display capture HH:MM–HH:MM window');
 assert.strictEqual(capturedTimelineTitle, 'Timeline (last 2 of 471)', 'Timeline tab title must indicate truncation when eventCount > timeline.length');
+
+// Test: MountFix.Tweaks mixin (3 allowed governors only, Apply-only contract, availability gating, AJAX error unmasking)
+let twProto = null;
+let twLastAjax = null;
+let twAjaxCalls = 0;
+let twNextResp = null;
+const twSandbox = Object.assign({}, sandbox, {
+    AS: {
+        ARC: {
+            util: sandbox.AS.ARC.util,
+            ajax: (opts) => {
+                twAjaxCalls += 1;
+                twLastAjax = opts;
+                if (twNextResp && twNextResp.success === false) {
+                    opts.failure && opts.failure(twNextResp);
+                } else {
+                    opts.success && opts.success(twNextResp);
+                }
+            },
+        },
+    },
+    Ext: Object.assign({}, sandbox.Ext, {
+        isArray: Array.isArray,
+        define: (name, proto) => { twProto = proto; },
+        create: (cls, cfg) => ({ cls, cfg }),
+    }),
+});
+vm.runInNewContext(fs.readFileSync('webman/mf_tweaks.js', 'utf8'), twSandbox);
+assert(twProto, 'MountFix.Tweaks definition not captured');
+
+const twPanel = twProto.createTweaksPanel.call(twProto);
+assert.strictEqual(twPanel.cfg.itemId, 'tweaksPanel');
+assert.strictEqual(twPanel.cfg.title, 'Tweaks');
+const rgCfg = twPanel.cfg.items[0].items[1];
+assert.strictEqual(rgCfg.itemId, 'rgCpuGovernor');
+const govValues = Array.from(rgCfg.items, (r) => r.inputValue);
+assert.deepStrictEqual(govValues, ['performance', 'schedutil', 'conservative'], 'Tweaks must expose only performance, schedutil, conservative');
+
+const twState = {
+    cpuStatus: '',
+    cpuHint: '',
+    vmStatus: '',
+    statusMsg: '',
+    statusErr: false,
+    sysctl: false,
+    gov: 'performance',
+    disabled: { performance: false, schedutil: false, conservative: false },
+};
+function makeTwPage() {
+    return Object.assign({}, twProto, {
+        maskStack: [],
+        maskWindow(m) { this.maskStack.push(m); },
+        unmaskWindow(m) { this.maskStack = this.maskStack.filter((x) => x !== m); },
+        showHelpDialog() {},
+        win: {
+            isDestroyed: false,
+            close() {},
+            down: (sel) => {
+                if (sel === '#tweaksCpuStatus') return { update(h) { twState.cpuStatus = h; } };
+                if (sel === '#tweaksCpuHint') return { update(h) { twState.cpuHint = h; } };
+                if (sel === '#tweaksVmStatus') return { update(h) { twState.vmStatus = h; } };
+                if (sel === '#tweaksStatusInfo') return { update(h) { twState.statusMsg = h; }, el: { setStyle() {}, setOpacity() {} } };
+                if (sel === '#chkSysctlTuning') return { setValue(v) { twState.sysctl = !!v; }, getValue: () => twState.sysctl };
+                if (sel === '#rgCpuGovernor') {
+                    return {
+                        suspendEvents() {},
+                        resumeEvents() {},
+                        setValue(obj) { twState.gov = obj.cpuGovernor; },
+                        getValue: () => ({ cpuGovernor: twState.gov }),
+                    };
+                }
+                if (sel === '#rbGovPerformance') return { setDisabled(v) { twState.disabled.performance = !!v; } };
+                if (sel === '#rbGovSchedutil') return { setDisabled(v) { twState.disabled.schedutil = !!v; } };
+                if (sel === '#rbGovConservative') return { setDisabled(v) { twState.disabled.conservative = !!v; } };
+                if (sel === '#btnTweaksApply') return { setDisabled() {} };
+                return null;
+            },
+        },
+    });
+}
+
+// loadTweaksStatus populates live telemetry and disables unavailable conservative radio
+const twPage = makeTwPage();
+twAjaxCalls = 0;
+twNextResp = {
+    success: true,
+    config: { cpuGovernor: 'schedutil', enableSysctlTuning: true },
+    runtime: {
+        cpuFreqSupported: true,
+        activeGovernor: 'schedutil',
+        availableGovernors: ['performance', 'schedutil'],
+        allowedGovernors: ['performance', 'schedutil', 'conservative'],
+        coreFreqsMhz: [1630, 1720],
+        swappiness: '1',
+        swapUsedKB: 0,
+        swapTotalKB: 2097148,
+    },
+};
+twPage.loadTweaksStatus(false);
+assert.strictEqual(twAjaxCalls, 1);
+assert.strictEqual(twLastAjax.method, 'GET');
+assert.strictEqual(twState.gov, 'schedutil');
+assert.strictEqual(twState.sysctl, true);
+assert.strictEqual(twState.disabled.performance, false);
+assert.strictEqual(twState.disabled.schedutil, false);
+assert.strictEqual(twState.disabled.conservative, true, 'Unavailable governor radio must be disabled');
+assert(twState.cpuStatus.includes('schedutil') && twState.cpuStatus.includes('1630'), 'Live CPU status must show active governor and MHz');
+assert(twState.vmStatus.includes('vm.swappiness=1'), 'Live VM status must show swappiness');
+
+// Radio change updates hint ONLY with zero AJAX calls (Apply-only contract)
+twAjaxCalls = 0;
+twPage.updateCpuGovernorHint('performance');
+assert.strictEqual(twAjaxCalls, 0, 'Changing radio selection must NOT send AJAX');
+assert(twState.cpuHint.includes('ADM Default') || twState.cpuHint.includes('maximum'), 'Hint must describe selected governor');
+
+// Unsupported cpufreq disables all 3 radios and shows notice
+twNextResp = {
+    success: true,
+    config: { cpuGovernor: 'performance', enableSysctlTuning: false },
+    runtime: {
+        cpuFreqSupported: false,
+        activeGovernor: '',
+        availableGovernors: [],
+        allowedGovernors: ['performance', 'schedutil', 'conservative'],
+        coreFreqsMhz: [],
+        swappiness: '60',
+        swapUsedKB: 0,
+        swapTotalKB: 0,
+    },
+};
+twPage.loadTweaksStatus(true);
+assert.strictEqual(twState.disabled.performance, true);
+assert.strictEqual(twState.disabled.schedutil, true);
+assert.strictEqual(twState.disabled.conservative, true);
+assert(twState.cpuStatus.toLowerCase().includes('unavailable'), 'Unsupported host must show unavailable notice');
+
+// applyTweaks sends POST with {cpuGovernor, enableSysctlTuning} and unmasks on failure
+twState.gov = 'schedutil';
+twState.sysctl = true;
+twNextResp = { success: false, error: 'CPU governor not available' };
+twPage.applyTweaks();
+assert.strictEqual(twLastAjax.method, 'POST', 'applyTweaks must use POST');
+assert.deepStrictEqual(JSON.parse(twLastAjax.params), { cpuGovernor: 'schedutil', enableSysctlTuning: true });
+assert.strictEqual(twPage.maskStack.length, 0, 'applyTweaks must unmask on failure');
+assert(twState.statusMsg.includes('CPU governor not available'), 'applyTweaks must surface backend error');
 EOF
 fi
 
