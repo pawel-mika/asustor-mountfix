@@ -154,6 +154,46 @@ grep -q -- "-w vm.swappiness=1" "$SYSCTL_LOG" || fail "sysctl must apply vm.swap
 grep -q -- "-w vm.dirty_writeback_centisecs=6000" "$SYSCTL_LOG" || fail "sysctl must apply dirty_writeback_centisecs when enabled"
 grep -q "previous: swappiness=60" "$START_LOG" || fail "start log must record previous sysctl values"
 
+# Emergency mode: swappiness=0, vfs_cache_pressure=100, dirty_writeback=6000 + Docker cgroup v1 sync
+MOCK_BOOT_CGROUP="$TMP_DIR/boot_cgroup"
+mkdir -p "$MOCK_BOOT_CGROUP/docker/cont1"
+printf '1\n' > "$MOCK_BOOT_CGROUP/docker/memory.swappiness"
+printf '1\n' > "$MOCK_BOOT_CGROUP/docker/cont1/memory.swappiness"
+
+cat > "$CFG_DIR/mountfix.conf" <<'EOF'
+{"targetVolume": "", "selectedApps": [], "enableSysctlTuning": true, "swappinessMode": "emergency"}
+EOF
+: > "$SYSCTL_LOG"
+: > "$START_LOG"
+
+MOUNTFIX_LIB_SH="$REPO_ROOT/CONTROL/lib.sh" \
+CONFIG_FILE="$CFG_DIR/mountfix.conf" \
+MOUNTS_LIST_FILE="$CFG_DIR/mounts.list" \
+MOUNTFIX_LOG_FILE="$START_LOG" \
+ADM_SYSLOG_BIN=/nonexistent \
+SYSCTL_BIN="$MOCK_SYSCTL" \
+CGROUP_MEM_DIR="$MOCK_BOOT_CGROUP" \
+    /bin/sh "$REPO_ROOT/CONTROL/start-stop.sh" start >/dev/null
+
+grep -q -- "-w vm.swappiness=0" "$SYSCTL_LOG" || fail "emergency mode must apply vm.swappiness=0 on boot"
+grep -q -- "-w vm.vfs_cache_pressure=100" "$SYSCTL_LOG" || fail "emergency mode must apply vm.vfs_cache_pressure=100 on boot"
+grep -q -- "-w vm.dirty_writeback_centisecs=6000" "$SYSCTL_LOG" || fail "emergency mode must apply dirty_writeback_centisecs=6000 on boot"
+[ "$(cat "$MOCK_BOOT_CGROUP/docker/memory.swappiness")" = "0" ] || fail "emergency mode must sync docker root cgroup on boot"
+[ "$(cat "$MOCK_BOOT_CGROUP/docker/cont1/memory.swappiness")" = "0" ] || fail "emergency mode must sync docker container cgroup on boot"
+grep -q "mode=emergency" "$START_LOG" || fail "start log must record swappiness mode: $(cat "$START_LOG")"
+
+# Stop must NOT invoke sysctl
+: > "$SYSCTL_LOG"
+MOUNTFIX_LIB_SH="$REPO_ROOT/CONTROL/lib.sh" \
+CONFIG_FILE="$CFG_DIR/mountfix.conf" \
+MOUNTS_LIST_FILE="$CFG_DIR/mounts.list" \
+MOUNTFIX_LOG_FILE="$START_LOG" \
+ADM_SYSLOG_BIN=/nonexistent \
+SYSCTL_BIN="$MOCK_SYSCTL" \
+CGROUP_MEM_DIR="$MOCK_BOOT_CGROUP" \
+    /bin/sh "$REPO_ROOT/CONTROL/start-stop.sh" stop >/dev/null
+[ ! -s "$SYSCTL_LOG" ] || fail "start-stop.sh stop must not invoke sysctl"
+
 # 9. F11: save_mountfix_config validates/persists enableSysctlTuning and update_mountfix_app_config preserves it
 echo "Test 8: save_mountfix_config persists enableSysctlTuning and rejects non-boolean..."
 VOL1_FAKE="$TMP_DIR/vol1"

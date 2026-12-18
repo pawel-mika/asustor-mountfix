@@ -11,8 +11,6 @@ PROC_MOUNTS="${PROC_MOUNTS:-/proc/mounts}"
 CPU_SYS_DIR="${CPU_SYS_DIR:-/sys/devices/system/cpu}"
 SYSCTL_BIN="${SYSCTL_BIN:-sysctl}"
 CGROUP_MEM_DIR="${CGROUP_MEM_DIR:-/sys/fs/cgroup/memory}"
-SYSCTL_BIN="${SYSCTL_BIN:-sysctl}"
-CGROUP_MEM_DIR="${CGROUP_MEM_DIR:-/sys/fs/cgroup/memory}"
 
 get_app_plugin_path() {
     printf '%s/%s/%s/%s\n' "$DIR_VOL1" "$DIR_PLUGINS" "$DIR_APP_CENTRAL" "$1"
@@ -303,84 +301,6 @@ is_sysctl_tuning_enabled() {
     local cfg="${1:-$CONFIG_FILE}"
     [ -f "$cfg" ] || return 1
     grep -qE '"enableSysctlTuning"[[:space:]]*:[[:space:]]*true' "$cfg" 2>/dev/null
-}
-
-# Whitelist supported VM swappiness modes
-validate_swappiness_mode() {
-    case "${1:-}" in
-        default|low_swap|emergency) return 0 ;;
-        *) return 1 ;;
-    esac
-}
-
-# Read configured swappinessMode from mountfix.conf without jq
-# Backward-compatible fallback: legacy enableSysctlTuning=true -> low_swap, else default
-get_configured_swappiness_mode() {
-    local cfg="${1:-$CONFIG_FILE}"
-    local raw=""
-    if [ -f "$cfg" ]; then
-        raw=$(grep -oE '"swappinessMode"[[:space:]]*:[[:space:]]*"[^"]*"' "$cfg" 2>/dev/null | head -n 1 | sed 's/.*"swappinessMode"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/')
-        if validate_swappiness_mode "$raw"; then
-            printf '%s\n' "$raw"
-            return 0
-        fi
-        if is_sysctl_tuning_enabled "$cfg"; then
-            printf 'low_swap\n'
-            return 0
-        fi
-    fi
-    printf 'default\n'
-}
-
-# Propagate memory.swappiness to Docker cgroup v1 hierarchy when present
-apply_docker_cgroup_swappiness() {
-    local val="${1:-0}"
-    local cg_file count=0
-    case "$val" in
-        ''|*[!0-9]*) return 1 ;;
-    esac
-    for cg_file in "${CGROUP_MEM_DIR}/docker/memory.swappiness" "${CGROUP_MEM_DIR}"/docker/*/memory.swappiness; do
-        [ -f "$cg_file" ] || continue
-        if printf '%s\n' "$val" > "$cg_file" 2>/dev/null; then
-            count=$((count + 1))
-        fi
-    done
-    printf '%s\n' "$count"
-    return 0
-}
-
-# Apply VM sysctl parameters (and Docker cgroup v1 swappiness) for a validated swappinessMode
-# Usage: apply_swappiness_mode_value <default|low_swap|emergency> [apply_default_values=0|1]
-apply_swappiness_mode_value() {
-    local mode="${1:-}"
-    local apply_defaults="${2:-0}"
-    validate_swappiness_mode "$mode" || return 1
-
-    case "$mode" in
-        default)
-            if [ "$apply_defaults" = "1" ]; then
-                "$SYSCTL_BIN" -w vm.swappiness=60 >/dev/null 2>&1 || true
-                "$SYSCTL_BIN" -w vm.vfs_cache_pressure=100 >/dev/null 2>&1 || true
-                "$SYSCTL_BIN" -w vm.dirty_writeback_centisecs=500 >/dev/null 2>&1 || true
-                "$SYSCTL_BIN" -w vm.dirty_expire_centisecs=3000 >/dev/null 2>&1 || true
-                apply_docker_cgroup_swappiness 60 >/dev/null 2>&1 || true
-            fi
-            ;;
-        low_swap)
-            "$SYSCTL_BIN" -w vm.swappiness=1 >/dev/null 2>&1 || true
-            "$SYSCTL_BIN" -w vm.vfs_cache_pressure=10 >/dev/null 2>&1 || true
-            "$SYSCTL_BIN" -w vm.dirty_writeback_centisecs=6000 >/dev/null 2>&1 || true
-            "$SYSCTL_BIN" -w vm.dirty_expire_centisecs=6000 >/dev/null 2>&1 || true
-            ;;
-        emergency)
-            "$SYSCTL_BIN" -w vm.swappiness=0 >/dev/null 2>&1 || true
-            "$SYSCTL_BIN" -w vm.vfs_cache_pressure=100 >/dev/null 2>&1 || true
-            "$SYSCTL_BIN" -w vm.dirty_writeback_centisecs=6000 >/dev/null 2>&1 || true
-            "$SYSCTL_BIN" -w vm.dirty_expire_centisecs=6000 >/dev/null 2>&1 || true
-            apply_docker_cgroup_swappiness 0 >/dev/null 2>&1 || true
-            ;;
-    esac
-    return 0
 }
 
 # Whitelist supported swappiness / VM memory modes
